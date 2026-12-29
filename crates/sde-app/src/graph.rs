@@ -891,8 +891,9 @@ pub fn default_dock_channels(session: &sde_core::Session) -> Vec<Vec<String>> {
 /// set by three toggle chips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockLayout {
+    /// One column, whether the rows have a fixed height or share the
+    /// window's ("Fit").
     Stacked,
-    SideBySide,
     Grid,
 }
 
@@ -902,7 +903,6 @@ impl DockLayout {
     #[must_use]
     pub fn from_index(index: i32) -> Self {
         match index {
-            1 => Self::SideBySide,
             2 => Self::Grid,
             _ => Self::Stacked,
         }
@@ -958,7 +958,6 @@ pub fn drag_drop_target(
 
     let target = match layout {
         DockLayout::Stacked => source_index + steps(dy, cell_height),
-        DockLayout::SideBySide => source_index + steps(dx, cell_width),
         DockLayout::Grid => {
             // A grid drag has to track both axes, and a sideways drag off
             // either edge is *not* a wrap onto the neighbouring row — the
@@ -2014,10 +2013,6 @@ mod tests {
             drag_drop_target(DockLayout::Stacked, 1, 4, 0.0, 3.0, 400.0, 160.0),
             None
         );
-        assert_eq!(
-            drag_drop_target(DockLayout::SideBySide, 1, 4, -5.0, 0.0, 200.0, 400.0),
-            None
-        );
     }
 
     #[test]
@@ -2032,14 +2027,6 @@ mod tests {
             None,
             "dragging above the first dock targets nothing"
         );
-    }
-
-    #[test]
-    fn drag_drop_target_side_by_side_counts_whole_columns_moved() {
-        let target = |dx| drag_drop_target(DockLayout::SideBySide, 0, 3, dx, 0.0, 200.0, 400.0);
-        assert_eq!(target(200.0), Some(1));
-        assert_eq!(target(420.0), Some(2));
-        assert_eq!(target(-200.0), None);
     }
 
     #[test]
@@ -2215,7 +2202,7 @@ mod tests {
     #[test]
     fn dock_layout_from_index_maps_the_slint_layout_mode_ints() {
         assert_eq!(DockLayout::from_index(0), DockLayout::Stacked);
-        assert_eq!(DockLayout::from_index(1), DockLayout::SideBySide);
+        assert_eq!(DockLayout::from_index(1), DockLayout::Stacked);
         assert_eq!(DockLayout::from_index(2), DockLayout::Grid);
         assert_eq!(DockLayout::from_index(-1), DockLayout::Stacked);
     }

@@ -196,8 +196,8 @@ component DockPanel {
         // flush against the panel's right edge (the cursor-value text,
         // and the plotted trace/close-button overlay) gets clipped/
         // hidden behind the scrollbar thumb whenever the worksheet has
-        // enough docks to scroll. Harmless in Side-by-side/Grid mode,
-        // which has no scrollbar here.
+        // enough docks to scroll. Harmless in Grid mode, which has no
+        // scrollbar here.
         padding-right: 16px;
         spacing: 2px;
 
@@ -530,7 +530,7 @@ export component AppWindow inherits Window {
     in property <string> math-channel-error: ""; // shown after a failed add
     in property <[string]> math-channel-names: []; // created math channels, for removal chips
     in property <string> zoom-range-text: ""; // e.g. "12.0s - 48.0s of 120.7s"; "" when fully zoomed out
-    in-out property <int> layout-mode: 0; // 0 = stacked, 1 = side-by-side, 2 = grid; pure UI state
+    in-out property <int> layout-mode: 0; // 0 = stacked, 1 = fit, 2 = grid; pure UI state
     in property <string> axis-mode-label: "Time"; // "Time" or "Distance"
     in property <bool> axis-distance-available: false; // whether the loaded session has a distance channel
     in property <bool> install-status-visible: true; // false while another sim's file is open
@@ -777,7 +777,7 @@ export component AppWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    width: 100px;
+                    width: 50px;
                     height: 24px;
                     background: root.layout-mode == 1 ? #4ea1ff : #2a2f3a;
                     border-radius: 3px;
@@ -785,7 +785,7 @@ export component AppWindow inherits Window {
                         clicked => { root.layout-mode = 1; }
                     }
                     Text {
-                        text: "Side-by-side";
+                        text: "Fit";
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -1090,17 +1090,22 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Docks share the width down to 220px each and scroll beyond
-                // that, instead of widening the window.
-                if root.docks.length > 0 && root.layout-mode == 1: ScrollView {
+                // Fit: full-width docks share the window's height, so every
+                // channel is in sight at once. They scroll only once there
+                // are too many to stay readable.
+                if root.docks.length > 0 && root.layout-mode == 1: fit-view := ScrollView {
+                    property <length> row-height: max(80px, self.visible-height / root.docks.length);
                     vertical-stretch: 1;
-                    viewport-width: max(self.visible-width, root.docks.length * 228px);
-                    viewport-height: self.visible-height;
-                    HorizontalLayout {
-                        spacing: 8px;
+                    viewport-width: self.visible-width;
+                    viewport-height: self.row-height * root.docks.length;
+                    Rectangle {
+                        width: fit-view.viewport-width;
+                        height: fit-view.viewport-height;
                         for dock[i] in root.docks: Rectangle {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
+                            x: 0px;
+                            y: i * fit-view.row-height;
+                            width: 100%;
+                            height: fit-view.row-height;
                             DockPanel {
                                 width: 100%;
                                 height: 100%;
