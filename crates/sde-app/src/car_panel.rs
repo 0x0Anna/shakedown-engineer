@@ -1,0 +1,412 @@
+//! The stage map and car view: glue between `sde-viz` and the window.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
+use sde_app::{graph, timeline};
+use sde_gis::{svg_path_commands, TrackPath, Viewport};
+use sde_viz::draw::{self, Drawing, Part};
+use sde_viz::{Body, CarPose, Replay, Steering, WheelTravel, YawSource};
+
+use super::{
+    current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, CarDrawingData,
+    MapMarkerData, ShapeData,
+};
+
+/// Size the map is drawn at; the panel shows it at exactly this size, which
+/// also makes click positions map pixels.
+const MAP_WIDTH: f64 = 340.0;
+const MAP_HEIGHT: f64 = 250.0;
+const MAP_PADDING: f64 = 16.0;
+const MARKER_PX: f64 = 18.0;
+/// A click further than this from the route does nothing.
+const CLICK_REACH_PX: f64 = 40.0;
+const MAX_MAP_ZOOM: f64 = 64.0;
+
+/// What the panel needs between cursor moves.
+pub struct CarPanel {
+    replay: Replay,
+    /// Session generation and unzoomed ranges `replay` was built for.
+    key: (u64, Vec<(f64, f64)>),
+    /// Times 1 shows the whole route. Closer in, the map follows the car.
+    zoom: f64,
+    view: Viewport,
+    /// One time per range, while a cursor is shown.
+    times: Vec<Option<f64>>,
+}
+
+/// Bring the panel in line with the session and lap selection. The cursor is
+/// gone afterwards, as it is on the graphs.
+pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let mut state = state.borrow_mut();
+    let state = &mut *state;
+    let Some(session) = state.session.as_ref() else {
+        state.car_panel = None;
+        clear(window);
+        return;
+    };
+    let key = (state.session_generation, current_ranges(session, state));
+    if state.car_panel.as_ref().is_none_or(|p| p.key != key) {
+        let replay = Replay::new(session, &key.1, &AnalysisConfig::default());
+        state.car_panel = Some(CarPanel {
+            replay,
+            key,
+            zoom: 1.0,
+            view: Viewport {
+                width: MAP_WIDTH,
+                height: MAP_HEIGHT,
+                scale: 1.0,
+                center_x: 0.0,
+                center_y: 0.0,
+            },
+            times: Vec::new(),
+        });
+    }
+    let zoom = state.zoom;
+    if let Some(panel) = state.car_panel.as_mut() {
+        panel.times.clear();
+        panel.show(window, zoom);
+    }
+}
+
+/// Move the car to the cursor: one time per plotted range, `None` where that
+/// range has no such place.
+pub fn set_cursor(window: &AppWindow, state: &Rc<RefCell<AppState>>, times: Vec<Option<f64>>) {
+    let mut state = state.borrow_mut();
+    let zoom = state.zoom;
+    if let Some(panel) = state.car_panel.as_mut() {
+        panel.times = times;
+        panel.show(window, zoom);
+    }
+}
+
+/// Zoom the map by `factor`, or back to the whole route for 0.
+pub fn zoom_map(window: &AppWindow, state: &Rc<RefCell<AppState>>, factor: f64) {
+    let mut state = state.borrow_mut();
+    let zoom = state.zoom;
+    if let Some(panel) = state.car_panel.as_mut() {
+        panel.zoom = if factor > 0.0 {
+            (panel.zoom * factor).clamp(1.0, MAX_MAP_ZOOM)
+        } else {
+            1.0
+        };
+        panel.show(window, zoom);
+    }
+}
+
+/// Put the timeline cursor where the route was clicked, moving a zoomed
+/// timeline along if that moment is out of its sight.
+pub fn click_map(window: &AppWindow, state: &Rc<RefCell<AppState>>, x: f64, y: f64) {
+    let Some((zoom, fraction)) = place_clicked(&state.borrow(), x, y) else {
+        return;
+    };
+    let moved = state.borrow().zoom != zoom;
+    if moved {
+        state.borrow_mut().zoom = zoom;
+        replot(window, state);
+        refresh_zoom_ui(window, state);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    window.invoke_cursor_moved(fraction as f32);
+}
+
+/// The timeline zoom and cursor fraction for a click on the map.
+fn place_clicked(state: &AppState, x: f64, y: f64) -> Option<(Option<(f64, f64)>, f64)> {
+    let (panel, session) = (state.car_panel.as_ref()?, state.session.as_ref()?);
+    let (index, hit) = panel
+        .replay
+        .paths()
+        .filter_map(|(i, p)| Some((i, p.nearest_on_screen(&panel.view, x, y, CLICK_REACH_PX)?)))
+        .min_by(|a, b| a.1.offset_m.total_cmp(&b.1.offset_m))?;
+    let distance = (state.axis_mode == graph::AxisMode::Distance)
+        .then(|| {
+            let name = session.key_channel_map.distance.as_deref()?;
+            session.channels.get(name)
+        })
+        .flatten();
+    let all = &panel.key.1;
+    let fraction = |zoom| {
+        let (ranges, span) = graph::apply_zoom(all, zoom);
+        timeline::fraction_at_time(&ranges, span, index, hit.time_ms, distance)
+    };
+    if let Some(at) = fraction(state.zoom) {
+        return Some((state.zoom, at));
+    }
+    let zoom = Some(timeline::zoom_centred_on(
+        state.zoom?,
+        all,
+        index,
+        hit.time_ms,
+    )?);
+    Some((zoom, fraction(zoom)?))
+}
+
+fn clear(window: &AppWindow) {
+    window.set_map_route_commands("".into());
+    window.set_map_visible_commands("".into());
+    window.set_map_markers(model(vec![]));
+    window.set_map_status_text("".into());
+    window.set_car_top(drawing_data(None));
+    window.set_car_side(drawing_data(None));
+    window.set_car_rear(drawing_data(None));
+    window.set_car_wheel_texts(model(vec![]));
+    window.set_car_state_text("".into());
+    window.set_car_note_text("".into());
+}
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
+    slint::ModelRc::new(slint::VecModel::from(items))
+}
+
+impl CarPanel {
+    fn show(&mut self, window: &AppWindow, timeline_zoom: Option<(f64, f64)>) {
+        let poses: Vec<Option<CarPose>> = (0..self.key.1.len())
+            .map(|i| Some(self.replay.pose(i, (*self.times.get(i)?)?)))
+            .collect();
+        self.show_map(window, &poses, timeline_zoom);
+        self.show_car(window, poses.iter().flatten().next());
+    }
+
+    fn show_map(
+        &mut self,
+        window: &AppWindow,
+        poses: &[Option<CarPose>],
+        timeline_zoom: Option<(f64, f64)>,
+    ) {
+        let bounds = self.replay.paths().map(|(_, p)| p.bounds());
+        let Some(bounds) = bounds.reduce(sde_gis::Bounds::union) else {
+            let reason = self.replay.path(0).err().map(|e| e.to_string());
+            window.set_map_route_commands("".into());
+            window.set_map_visible_commands("".into());
+            window.set_map_markers(model(vec![]));
+            window.set_map_status_text(format!("No map: {}.", reason.unwrap_or_default()).into());
+            return;
+        };
+        let mut view = Viewport::fit(bounds, MAP_WIDTH, MAP_HEIGHT, MAP_PADDING);
+        if self.zoom > 1.0 {
+            let car = poses.iter().flatten().find_map(|p| p.position);
+            let kept = (self.view.center_x, self.view.center_y);
+            let was_close = self.view.scale > view.scale;
+            view.scale *= self.zoom;
+            if let Some((x, y)) = car.map(|p| (p.x, p.y)).or(was_close.then_some(kept)) {
+                (view.center_x, view.center_y) = (x, y);
+            }
+        }
+        self.view = view;
+
+        // The part on the graphs stands out from the rest of the route.
+        let (visible, _) = graph::apply_zoom(&self.key.1, timeline_zoom);
+        let route = |piece: &dyn Fn(usize, &TrackPath) -> std::ops::Range<usize>| {
+            let lines: Vec<_> = self
+                .replay
+                .paths()
+                .flat_map(|(i, p)| p.project_range(piece(i, p), &view, 0.5))
+                .collect();
+            svg_path_commands(&lines)
+        };
+        window.set_map_route_commands(route(&|_, p| 0..p.points.len()).into());
+        let on_graphs = route(&|i, p| {
+            let (start, end) = visible[i];
+            p.points.partition_point(|q| q.time_ms < start)
+                ..p.points.partition_point(|q| q.time_ms <= end)
+        });
+        window.set_map_visible_commands(on_graphs.into());
+
+        let markers = poses.iter().enumerate().filter_map(|(i, pose)| {
+            Some(MapMarkerData {
+                commands: draw::marker(pose.as_ref()?, &view, MARKER_PX)?.into(),
+                color: if poses.len() > 1 {
+                    series_color(i)
+                } else {
+                    slint::Color::from_rgb_u8(255, 158, 68)
+                },
+            })
+        });
+        window.set_map_markers(model(markers.collect()));
+
+        let (_, first) = self.replay.paths().next().expect("there are bounds");
+        let mut status = format!(
+            "{}, {:.2} km",
+            first.source.label(),
+            first.length_m() / 1000.0
+        );
+        if self.zoom > 1.0 {
+            status.push_str(&format!(", {:.0}x", self.zoom));
+        }
+        window.set_map_status_text(status.into());
+    }
+
+    fn show_car(&self, window: &AppWindow, pose: Option<&CarPose>) {
+        let geometry = self.replay.geometry();
+        let peak = self.replay.peak_travel_change_mm();
+        window.set_car_top(drawing_data(pose.map(|p| draw::top(p, geometry, peak))));
+        window.set_car_side(drawing_data(pose.and_then(|p| draw::side(p, geometry))));
+        window.set_car_rear(drawing_data(pose.and_then(|p| draw::rear(p, geometry))));
+        let wheels = pose.and_then(|p| p.travel).map(wheel_texts);
+        window.set_car_wheel_texts(model(wheels.unwrap_or_default()));
+        let Some(pose) = pose else {
+            window.set_car_state_text("".into());
+            window.set_car_note_text(
+                "Drag across a graph, or click the route, to see the car there.".into(),
+            );
+            return;
+        };
+
+        let mut lines = vec![steering_text(pose.steering)];
+        lines.extend(pose.body.map(body_text));
+        window.set_car_state_text(lines.join("\n").into());
+
+        let mut notes = Vec::new();
+        if self.key.1.len() > 1 {
+            notes.push("Shows the first lap being compared.".to_string());
+        }
+        match self.replay.baseline() {
+            Ok(baseline) => {
+                notes.push(format!(
+                    "Roll and pitch are estimated from suspension travel on a generic car \
+                     ({:.0} mm track, {:.0} mm wheelbase), and drawn {:.0}x larger.",
+                    f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
+                    geometry.wheelbase_mm,
+                    draw::EXAGGERATION,
+                ));
+                notes.push(match baseline {
+                    BaselineSource::Configured => "Level is the configured travel.".into(),
+                    BaselineSource::Standstill => {
+                        "Level is the car standing before it set off.".into()
+                    }
+                    BaselineSource::RangeMedian => {
+                        "Level is the median of the recording, as it has no standstill.".into()
+                    }
+                });
+            }
+            Err(e) => notes.push(format!("No suspension view: {e}.")),
+        }
+        if pose
+            .yaw
+            .is_some_and(|y| y.source == YawSource::DirectionOfTravel)
+        {
+            notes.push("The car points where it moves; the log has no usable heading, so slides do not show.".into());
+        }
+        if pose.steering.is_some() {
+            notes.push("Front wheel angle is illustrative.".into());
+        }
+        window.set_car_note_text(notes.join(" ").into());
+    }
+}
+
+/// FL, FR, RL, RR: recorded travel, and the change from level.
+fn wheel_texts(travel: WheelTravel) -> Vec<slint::SharedString> {
+    let PerCorner(recorded) = travel.recorded_mm;
+    let PerCorner(change) = travel.change_mm;
+    ["FL", "FR", "RL", "RR"]
+        .into_iter()
+        .zip(recorded.into_iter().zip(change))
+        .map(|(wheel, (mm, change))| format!("{wheel}\n{mm:.0} mm\n{change:+.0}").into())
+        .collect()
+}
+
+fn steering_text(steering: Option<Steering>) -> String {
+    let Some(s) = steering else {
+        return "Steering not recorded".into();
+    };
+    let side = match s.to_right {
+        Some(r) if r > 0.0 => " right",
+        Some(r) if r < 0.0 => " left",
+        _ => "",
+    };
+    // Without a known side the recorded sign is all there is to show.
+    let shown = if s.to_right.is_some() {
+        s.value.abs()
+    } else {
+        s.value
+    };
+    match s.unit {
+        Unit::Ratio => format!("Steering {:.0}%{side}", shown * 100.0),
+        _ => format!("Steering {shown:.0}\u{b0}{side}"),
+    }
+}
+
+fn body_text(body: Body) -> String {
+    let angle = |deg: f64, positive: &str, negative: &str| {
+        let size = format!("{:.1}\u{b0}", deg.abs());
+        // Which way means nothing once it rounds to level.
+        if size.starts_with("0.0") {
+            return size;
+        }
+        format!("{size} {}", if deg > 0.0 { positive } else { negative })
+    };
+    format!(
+        "Estimated:\nroll {}\npitch {}",
+        angle(body.roll_deg, "right", "left"),
+        angle(body.pitch_deg, "nose up", "nose down")
+    )
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
+    let rgb = slint::Color::from_rgb_u8;
+    let none = slint::Color::from_argb_u8(0, 0, 0, 0);
+    let Some(drawing) = drawing else {
+        return CarDrawingData {
+            view_width: 1.0,
+            view_height: 1.0,
+            shapes: model(vec![]),
+        };
+    };
+    let shape = |s: draw::Shape| {
+        let (fill, stroke) = match s.part {
+            Part::Ground => (none, rgb(85, 90, 102)),
+            Part::Wheel => (rgb(16, 18, 22), rgb(150, 156, 170)),
+            Part::Body => (rgb(47, 66, 94), rgb(78, 161, 255)),
+            Part::Window => (rgb(24, 30, 40), rgb(78, 120, 170)),
+            Part::SuspensionLeg => (none, rgb(255, 158, 68)),
+            Part::TravelScale => (none, rgb(110, 116, 130)),
+            Part::Travel => (rgb(255, 158, 68), none),
+        };
+        ShapeData {
+            commands: s.commands.into(),
+            fill,
+            stroke,
+        }
+    };
+    CarDrawingData {
+        view_width: drawing.width as f32,
+        view_height: drawing.height as f32,
+        shapes: model(drawing.shapes.into_iter().map(shape).collect()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texts_name_the_side_only_when_it_is_known() {
+        let steering = |value, unit, to_right| {
+            steering_text(Some(Steering {
+                value,
+                unit,
+                to_right,
+            }))
+        };
+        assert_eq!(
+            steering(-0.42, Unit::Ratio, Some(-0.42)),
+            "Steering 42% left"
+        );
+        assert_eq!(
+            steering(-90.0, Unit::Degrees, Some(0.5)),
+            "Steering 90\u{b0} right"
+        );
+        assert_eq!(steering(-90.0, Unit::Degrees, None), "Steering -90\u{b0}");
+        assert_eq!(steering_text(None), "Steering not recorded");
+        let body = Body {
+            roll_deg: -1.25,
+            pitch_deg: 0.04,
+        };
+        assert_eq!(
+            body_text(body),
+            "Estimated:\nroll 1.2\u{b0} left\npitch 0.0\u{b0}"
+        );
+    }
+}

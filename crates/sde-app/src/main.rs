@@ -29,6 +29,8 @@ use slint::ComponentHandle;
 
 use sde_app::{graph, replay_check, setup_view};
 
+mod car_panel;
+
 slint::include_modules!();
 
 /// The bits of a plotted channel the cursor-drag handler needs, kept
@@ -186,6 +188,8 @@ struct AppState {
     /// touches neither) can skip re-cloning every plotted channel's full
     /// sample arrays.
     plotted_key: Option<(u64, Vec<Vec<String>>)>,
+    /// The stage map and car view. `None` until a file is loaded.
+    car_panel: Option<car_panel::CarPanel>,
 }
 
 /// How long a pause between scroll events ends the current gesture (so
@@ -1049,13 +1053,34 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_map_clicked(move |x, y| {
+            if let Some(window) = window_weak.upgrade() {
+                car_panel::click_map(&window, &state, f64::from(x), f64::from(y));
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_map_zoomed(move |factor| {
+            if let Some(window) = window_weak.upgrade() {
+                car_panel::zoom_map(&window, &state, f64::from(factor));
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
         // Last use of the outer `state` Rc in `main`, so it can just be
         // moved into this closure instead of cloned.
         window.on_cursor_moved(move |fraction| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let state = state.borrow();
+            let shared = &state;
+            let state = shared.borrow();
             let Some(session) = state.session.as_ref() else {
                 return;
             };
@@ -1070,13 +1095,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 .distance
                 .as_deref()
                 .and_then(|name| session.channels.get(name));
-            let abs_times = cursor_abs_times(
+            let times = cursor_abs_times(
                 &ranges,
                 time_span,
                 f64::from(fraction),
                 state.axis_mode,
                 distance_channel,
             );
+
+            let abs_times: Vec<f64> = times.iter().copied().flatten().collect();
 
             let cursor_values: Vec<slint::SharedString> = state
                 .dock_channels
@@ -1096,6 +1123,8 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_cursor_fraction(fraction);
             window.set_cursor_time_text(readout.into());
             window.set_cursor_values(slint::ModelRc::new(slint::VecModel::from(cursor_values)));
+            drop(state);
+            car_panel::set_cursor(&window, shared, times);
         });
     }
 
@@ -1203,13 +1232,13 @@ fn cursor_abs_times(
     fraction: f64,
     axis_mode: graph::AxisMode,
     distance_channel: Option<&sde_core::Channel>,
-) -> Vec<f64> {
+) -> Vec<Option<f64>> {
     match (axis_mode, distance_channel) {
         (graph::AxisMode::Distance, Some(dist_ch)) => {
             let axis_span = graph::distance_axis_span(dist_ch, ranges);
             ranges
                 .iter()
-                .filter_map(|&(start, end)| {
+                .map(|&(start, end)| {
                     let start_dist = graph::value_at(dist_ch, start)?;
                     let target_dist = start_dist + fraction * axis_span;
                     let abs_t = graph::time_at_distance(dist_ch, start, end, target_dist)?;
@@ -1221,7 +1250,7 @@ fn cursor_abs_times(
             let t_rel = fraction * time_span;
             ranges
                 .iter()
-                .map(|&(start, end)| (start + t_rel).min(end))
+                .map(|&(start, end)| Some((start + t_rel).min(end)))
                 .collect()
         }
     }
@@ -1757,6 +1786,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
             window.set_zoom_range_text(String::new().into());
             window.set_axis_mode_label("Time".into());
             window.set_axis_distance_available(false);
+            car_panel::refresh(window, state);
             return;
         }
     };
@@ -1844,6 +1874,11 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
 /// properties. Called after loading a file, adding/removing a dock, or
 /// changing the lap selection/comparison.
 fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    replot_docks(window, state);
+    car_panel::refresh(window, state);
+}
+
+fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
     let Some(session) = state.session.as_ref() else {
         return;

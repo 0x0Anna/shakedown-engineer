@@ -41,6 +41,25 @@ export struct GgCircleData {
     reference-commands: string,
 }
 
+// One outline of the car view (see `sde_viz::draw`), already coloured.
+export struct ShapeData {
+    commands: string,
+    fill: color,
+    stroke: color,
+}
+
+export struct CarDrawingData {
+    view-width: float,
+    view-height: float,
+    shapes: [ShapeData],
+}
+
+// A car on the stage map, as an outline in map pixels.
+export struct MapMarkerData {
+    commands: string,
+    color: color,
+}
+
 export struct DockData {
     channel-name: string,
     channel-units: string,
@@ -96,6 +115,45 @@ export struct SetupRowData {
 // scroll-wheel zoom/pan hookup). Factored out of `AppWindow` so the
 // three worksheet layout modes below (stacked/side-by-side/grid) can
 // each place the same dock content without tripling the markup.
+component CarDrawing {
+    in property <CarDrawingData> drawing;
+
+    for shape in root.drawing.shapes: Path {
+        width: 100%;
+        height: 100%;
+        commands: shape.commands;
+        fill: shape.fill;
+        stroke: shape.stroke;
+        stroke-width: 1.5px;
+        viewbox-width: root.drawing.view-width;
+        viewbox-height: root.drawing.view-height;
+        fit: contain;
+    }
+}
+
+component ToggleChip {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    width: 60px;
+    height: 24px;
+
+    Rectangle {
+        background: root.active ? #4ea1ff : #2a2f3a;
+        border-radius: 3px;
+        Text {
+            text: root.text;
+            color: white;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+        }
+        TouchArea { clicked => { root.clicked(); } }
+    }
+}
+
 component DockPanel {
     in property <DockData> dock;
     in property <bool> cursor-visible;
@@ -533,6 +591,18 @@ export component AppWindow inherits Window {
     in property <string> setup-panel-subtitle: ""; // e.g. "274 values" / "73 values differ"
     in property <bool> setup-comparing: false; // whether `setup-rows` is a diff rather than one sheet
     in-out property <bool> setup-panel-visible: false; // pure UI state: whether the panel is shown at all
+    // Stage map and car view, all prepared in Rust (src/car_panel.rs).
+    in-out property <bool> car-panel-visible: true; // pure UI state, like `setup-panel-visible`
+    in property <string> map-route-commands: ""; // whole route, in map pixels
+    in property <string> map-visible-commands: ""; // the part the graphs show
+    in property <[MapMarkerData]> map-markers: []; // one car per plotted lap
+    in property <string> map-status-text: "";
+    in property <CarDrawingData> car-top;
+    in property <CarDrawingData> car-side;
+    in property <CarDrawingData> car-rear;
+    in property <[string]> car-wheel-texts: []; // FL, FR, RL, RR; empty without suspension travel
+    in property <string> car-state-text: "";
+    in property <string> car-note-text: "";
     // Header-drag state, both indices into `docks` and both -1 when idle:
     // the dock being dragged, and the dock a release would merge it into
     // (computed in Rust by `graph::drag_drop_target`).
@@ -547,6 +617,8 @@ export component AppWindow inherits Window {
     callback set-install-root();
     callback open-replay-info();
     callback cursor-moved(float); // fraction 0..1 across the graph width
+    callback map-clicked(float, float); // map pixels
+    callback map-zoomed(float); // factor, or 0 for the whole route
     callback channel-filter-changed(string);
     callback show-empty-channels-toggled(bool);
     callback dock-selected(string); // toggles a channel in/out of the worksheet as its own dock
@@ -593,26 +665,19 @@ export component AppWindow inherits Window {
                 text: "Open replay info...";
                 clicked => { root.open-replay-info(); }
             }
+            ToggleChip {
+                text: "Map";
+                active: root.car-panel-visible;
+                clicked => { root.car-panel-visible = !root.car-panel-visible; }
+            }
             // Pure UI state (like `layout-mode`): showing/hiding the panel
             // doesn't change what's loaded, so it needs no Rust round-trip.
             // Hand-rolled toggle rather than a checkable `Button`, for the
             // same binding-severing reason documented on the layout chips.
-            Rectangle {
-                width: 60px;
-                height: 24px;
-                background: root.setup-panel-visible ? #4ea1ff : #2a2f3a;
-                border-radius: 3px;
-                TouchArea {
-                    clicked => { root.setup-panel-visible = !root.setup-panel-visible; }
-                }
-                Text {
-                    text: "Setup";
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                    width: 100%;
-                    height: 100%;
-                }
+            ToggleChip {
+                text: "Setup";
+                active: root.setup-panel-visible;
+                clicked => { root.setup-panel-visible = !root.setup-panel-visible; }
             }
             Text {
                 text: root.window-title;
@@ -1128,6 +1193,164 @@ export component AppWindow inherits Window {
                     // prefix and unit), since which is shown depends on
                     // `axis-mode-label`.
                     text: root.cursor-visible ? root.cursor-time-text : "";
+                }
+            }
+
+            // Stage map and car view. Always instantiated and collapsed to
+            // zero width, for the reasons given at the setup panel below.
+            Rectangle {
+                width: root.car-panel-visible ? 340px : 0px;
+                visible: root.car-panel-visible;
+                clip: true;
+
+                ScrollView {
+                    width: 340px;
+                    height: 100%;
+                    viewport-width: 340px;
+                    viewport-height: max(self.height, car-panel.preferred-height);
+
+                    car-panel := VerticalLayout {
+                        width: 340px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        // The size is `MAP_WIDTH` x `MAP_HEIGHT` in
+                        // car_panel.rs, so commands and clicks are in pixels.
+                        Rectangle {
+                            width: 340px;
+                            height: 250px;
+                            background: #1b1e26;
+                            border-radius: 4px;
+                            clip: true;
+
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                commands: root.map-route-commands;
+                                stroke: #555a66;
+                                stroke-width: 2px;
+                                viewbox-width: 340;
+                                viewbox-height: 250;
+                                fit: fill;
+                            }
+                            Path {
+                                width: 100%;
+                                height: 100%;
+                                commands: root.map-visible-commands;
+                                stroke: #c8ccd6;
+                                stroke-width: 2px;
+                                viewbox-width: 340;
+                                viewbox-height: 250;
+                                fit: fill;
+                            }
+                            for marker in root.map-markers: Path {
+                                width: 100%;
+                                height: 100%;
+                                commands: marker.commands;
+                                fill: marker.color;
+                                stroke: black;
+                                stroke-width: 1px;
+                                viewbox-width: 340;
+                                viewbox-height: 250;
+                                fit: fill;
+                            }
+                            TouchArea {
+                                clicked => { root.map-clicked(self.pressed-x / 1px, self.pressed-y / 1px); }
+                                scroll-event(event) => {
+                                    // Ctrl, as on the graphs: plain scroll
+                                    // belongs to the panel.
+                                    if (event.modifiers.control && event.delta-y != 0) {
+                                        root.map-zoomed(event.delta-y > 0 ? 1.25 : 0.8);
+                                        accept
+                                    } else {
+                                        reject
+                                    }
+                                }
+                            }
+                            Text {
+                                x: 6px;
+                                y: 4px;
+                                width: 230px;
+                                text: root.map-status-text;
+                                font-size: 11px;
+                                color: gray;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                x: parent.width - self.width - 4px;
+                                y: 4px;
+                                width: 88px;
+                                height: 22px;
+                                spacing: 4px;
+                                for step in [
+                                    { label: "+", factor: 2.0 },
+                                    { label: "-", factor: 0.5 },
+                                    { label: "Fit", factor: 0.0 },
+                                ]: Rectangle {
+                                    background: #2a2f3a;
+                                    border-radius: 3px;
+                                    Text {
+                                        text: step.label;
+                                        color: white;
+                                        font-size: 11px;
+                                        width: 100%;
+                                        height: 100%;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea { clicked => { root.map-zoomed(step.factor); } }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 190px;
+                            for text[i] in root.car-wheel-texts: Text {
+                                x: mod(i, 2) == 0 ? 0px : 152px;
+                                y: i < 2 ? 22px : 112px;
+                                width: 48px;
+                                text: text;
+                                font-size: 11px;
+                                horizontal-alignment: mod(i, 2) == 0 ? right : left;
+                            }
+                            CarDrawing {
+                                x: 50px;
+                                width: 100px;
+                                height: 100%;
+                                drawing: root.car-top;
+                            }
+                            Text {
+                                x: 208px;
+                                width: 132px;
+                                height: 100%;
+                                text: root.car-state-text;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+                        }
+                        Rectangle {
+                            height: 104px;
+                            CarDrawing {
+                                x: 0px;
+                                width: 210px;
+                                height: 100%;
+                                drawing: root.car-side;
+                            }
+                            CarDrawing {
+                                x: 214px;
+                                width: 126px;
+                                height: 100%;
+                                drawing: root.car-rear;
+                            }
+                        }
+                        Text {
+                            text: root.car-note-text;
+                            font-size: 10px;
+                            color: gray;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
             }
 

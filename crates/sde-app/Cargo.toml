@@ -15,9 +15,12 @@ name = "sde-app"
 path = "src/main.rs"
 
 [dependencies]
+sde-analysis = { path = "../sde-analysis" }
 sde-core = { path = "../sde-core" }
+sde-gis = { path = "../sde-gis" }
 sde-rbr = { path = "../sde-formats/rbr" }
 sde-setup = { path = "../sde-setup" }
+sde-viz = { path = "../sde-viz" }
 slint = "1.17"
 rfd = "0.18"
 

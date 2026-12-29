@@ -289,6 +289,26 @@ impl TrackPath {
         Some(a.lerp(b, (time_ms - a.time_ms) / (b.time_ms - a.time_ms)))
     }
 
+    /// Direction of travel at `time_ms`, in radians counter-clockwise from the
+    /// map's `x` axis. This is where the car goes, not where its nose points:
+    /// in a slide the two differ. `None` outside the path's time range, and
+    /// for a piece of path too short to have a direction.
+    #[must_use]
+    pub fn direction_at_time(&self, time_ms: f64) -> Option<f64> {
+        /// Metres either side, so position noise does not turn the car.
+        const REACH_M: f64 = 1.0;
+        let here = self.position_at_time(time_ms)?;
+        let i = self.points.partition_point(|p| p.time_ms <= time_ms) - 1;
+        let segment = self.segments.iter().find(|s| s.contains(&i))?;
+        let points = &self.points[segment.clone()];
+        let i = i - segment.start;
+        let far = |p: &&TrackPoint| (p.distance_m - here.distance_m).abs() >= REACH_M;
+        let a = points[..=i].iter().rev().find(far).or(points.first())?;
+        let b = points[i..].iter().find(far).or(points.last())?;
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        (dx.hypot(dy) > 0.0).then(|| dy.atan2(dx))
+    }
+
     /// First position at `distance_m` along the path. `None` outside
     /// `0..=length_m()`.
     #[must_use]
@@ -504,34 +524,8 @@ fn dead_reckoned_samples(session: &Session, range: (f64, f64)) -> Option<Samples
 /// Map direction (radians, counter-clockwise from +x) over time, without
 /// jumps at the ±180° wrap.
 fn direction_channel(session: &Session, range: (f64, f64)) -> Option<Channel> {
-    use std::f64::consts::{PI, TAU};
-    let make = |timecodes, values| Channel {
-        name: "direction".into(),
-        units: "rad".into(),
-        dec_pts: 4,
-        interpolate: true,
-        timecodes,
-        values,
-    };
-    let to_radians = |c: &Channel, v: f64| {
-        if c.units.to_lowercase().contains("deg") {
-            v.to_radians()
-        } else {
-            v
-        }
-    };
-    if let Some(heading) = session.channels.get("heading").filter(|c| c.varies()) {
-        let (t, mut angle): (Vec<f64>, Vec<f64>) = clean(heading, range)
-            .into_iter()
-            .map(|(t, v)| (t, -to_radians(heading, v)))
-            .unzip();
-        for i in 1..angle.len() {
-            let turn = (angle[i] - angle[i - 1] + PI).rem_euclid(TAU) - PI;
-            angle[i] = angle[i - 1] + turn;
-        }
-        if !t.is_empty() {
-            return Some(make(t, angle));
-        }
+    if let Some(direction) = logged_direction(session, range) {
+        return Some(direction);
     }
     let rate = YAW_RATE_NAMES
         .iter()
@@ -549,7 +543,47 @@ fn direction_channel(session: &Session, range: (f64, f64)) -> Option<Channel> {
         t.push(time);
         angle.push(total);
     }
-    (!t.is_empty()).then(|| make(t, angle))
+    (!t.is_empty()).then(|| direction(t, angle))
+}
+
+fn direction(timecodes: Vec<f64>, values: Vec<f64>) -> Channel {
+    Channel {
+        name: "direction".into(),
+        units: "rad".into(),
+        dec_pts: 4,
+        interpolate: true,
+        timecodes,
+        values,
+    }
+}
+
+fn to_radians(c: &Channel, v: f64) -> f64 {
+    if c.units.to_lowercase().contains("deg") {
+        v.to_radians()
+    } else {
+        v
+    }
+}
+
+/// Where the car's nose points according to the `heading` channel, in radians
+/// counter-clockwise from the map's `x` axis, without jumps at the wrap.
+/// `None` if there is no such channel or it never changes.
+///
+/// Only matches paths from world position or dead reckoning. A GPS map has
+/// its own axes.
+#[must_use]
+pub fn logged_direction(session: &Session, range: (f64, f64)) -> Option<Channel> {
+    use std::f64::consts::{PI, TAU};
+    let heading = session.channels.get("heading").filter(|c| c.varies())?;
+    let (t, mut angle): (Vec<f64>, Vec<f64>) = clean(heading, range)
+        .into_iter()
+        .map(|(t, v)| (t, -to_radians(heading, v)))
+        .unzip();
+    for i in 1..angle.len() {
+        let turn = (angle[i] - angle[i - 1] + PI).rem_euclid(TAU) - PI;
+        angle[i] = angle[i - 1] + turn;
+    }
+    (!t.is_empty()).then(|| direction(t, angle))
 }
 
 #[cfg(test)]
@@ -559,6 +593,20 @@ mod tests {
     use std::f64::consts::{PI, TAU};
 
     const ALL: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+
+    #[test]
+    fn direction_of_travel_goes_round_with_the_path() {
+        for side in [1.0, -1.0] {
+            let path = circle(50.0, side);
+            let end = path.points.last().unwrap().time_ms;
+            for share in [0.0, 0.25, 0.6, 1.0] {
+                let direction = path.direction_at_time(share * end).unwrap();
+                let error = (direction - side * share * TAU + PI).rem_euclid(TAU) - PI;
+                assert!(error.abs() < 0.05, "{side} {share}: {error}");
+            }
+            assert_eq!(path.direction_at_time(-1.0), None);
+        }
+    }
 
     #[test]
     fn a_circle_has_its_radius_length_and_sign() {

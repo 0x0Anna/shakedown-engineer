@@ -4275,9 +4275,12 @@ name = "sde-app"
 version = "0.1.0"
 dependencies = [
  "rfd",
+ "sde-analysis",
  "sde-core",
+ "sde-gis",
  "sde-rbr",
  "sde-setup",
+ "sde-viz",
  "slint",
  "slint-build",
 ]
@@ -4355,6 +4358,15 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sde-viz"
+version = "0.1.0"
+dependencies = [
+ "sde-analysis",
+ "sde-core",
+ "sde-gis",
 ]
 
 [[package]]

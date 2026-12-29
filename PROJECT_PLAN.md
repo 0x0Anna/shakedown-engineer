@@ -20,13 +20,14 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Setup model, diff, RBR and AC Rally adapters | `sde-setup` | Done |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Library done, no screen |
-| Track path, corners, overlays, GeoJSON | `sde-gis` | Library done, no screen |
-| Graph worksheets, lap comparison, setup panel, RBR replay matching | `sde-app` | Done |
+| Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
+| Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
+| Graph worksheets, lap comparison, setup panel, stage map and car view, RBR replay matching | `sde-app` | Done |
 
 ### Next, in order
 
 1. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
-2. Analysis, map and run comparison screens. `AppState` holds one session; this
+2. Analysis and run comparison screens. `AppState` holds one session; this
    needs two.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
@@ -40,7 +41,8 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
   need `irsdk_defines.h`; do not guess the values.
 - RBR pacenotes and `.rpl` frames.
 - Circuit logger formats: XRK, VBOX, ADULOG, RUN, MLG.
-- Pose replay from logged data (2D first).
+- 3D pose replay: `three-d` rendered off-screen to a texture, shown in Slint as an
+  `Image` and synced to the timeline cursor.
 
 ### Out of scope
 
@@ -70,6 +72,7 @@ sde-formats/{motec,ibt,shtep,acr,rbr}   parsers, one crate per format
 sde-core                                session model; wraps the telemetry parsers
 sde-setup                               setup model, diff, per-sim adapters
 sde-workbook  sde-analysis  sde-gis     setup development, analysis, maps
+sde-viz                                 car pose and its 2D drawings
 sde-cli       sde-app                   command line tools, Slint GUI
 ```
 
@@ -83,6 +86,21 @@ sde-cli       sde-app                   command line tools, Slint GUI
 - Per-sim setup adapters live in `sde-setup` and read the format crates' types.
 - `sde-core` does not know about replays; `sde-app` pairs a session with one.
 - Arithmetic belongs in Rust, not in `.slint` markup.
+
+### Car pose
+
+`sde-viz` turns logged channels into a `CarPose`: position, yaw, steer angle, travel
+at four wheels, roll and pitch. It is geometry, not a physics simulation:
+
+```
+roll  = atan2((FR + RR)/2 - (FL + RL)/2, track width)   positive leans right
+pitch = atan2((RL + RR)/2 - (FL + FR)/2, wheelbase)     positive is nose up
+```
+
+Travel is in compression, relative to the car standing still. Roll and pitch are
+estimates: tyre deflection and road slope are not in them, and track width and
+wheelbase are generic until set per car. The crate stays UI-free; a 3D view would be
+a separate render module.
 
 ### Conventions
 
