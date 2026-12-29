@@ -6,8 +6,10 @@
 //! tested without a display. The actual window/event loop lives in
 //! `main.rs`.
 
+pub mod analysis_view;
 pub mod config;
 pub mod graph;
+pub mod playback;
 pub mod replay_check;
 pub mod setup_view;
 pub mod timeline;

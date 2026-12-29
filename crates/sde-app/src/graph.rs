@@ -889,30 +889,30 @@ pub fn default_dock_channels(session: &sde_core::Session) -> Vec<Vec<String>> {
 /// `dy` pixels down is currently over, or `None` if it's over the source
 /// itself or beyond the first or last dock.
 ///
-/// Derived from the layout's own regular geometry rather than from hit
-/// testing in markup: both layouts are one column of equally high docks, so
-/// the dragged panel's own `cell_height` turns a pixel delta into a whole
-/// number of docks moved. Rounding also gives the click/drag distinction for
-/// free: a drag too short to reach a neighbour lands back on `source`.
+/// Derived from the layout's own geometry rather than from hit testing in
+/// markup: both layouts are one column of docks with the given `heights`
+/// (collapsed ones are lower), and the target is the dock whose top is
+/// nearest to where the dragged one's top would be. That also gives the
+/// click/drag distinction for free: a drag too short to reach a neighbour
+/// lands back on `source`.
 ///
 /// Says nothing about *what* the drop does: the same target index feeds
 /// either [`reorder_docks`] (plain drag) or [`merge_docks`] (Ctrl held).
 #[must_use]
-pub fn drag_drop_target(
-    source: usize,
-    dock_count: usize,
-    dy: f64,
-    cell_height: f64,
-) -> Option<usize> {
-    if source >= dock_count || cell_height <= 0.0 {
+pub fn drag_drop_target(source: usize, heights: &[f64], dy: f64) -> Option<usize> {
+    // Before the first layout pass a dock can report zero size.
+    if source >= heights.len() || heights.iter().any(|h| *h <= 0.0) {
         return None;
     }
-    // The delta is bounded by the window size and the cell by the dock
-    // size, so the quotient can't approach i64's range.
-    #[allow(clippy::cast_possible_truncation)]
-    let steps = (dy / cell_height).round() as i64;
-    let target = usize::try_from(i64::try_from(source).ok()? + steps).ok()?;
-    (target != source && target < dock_count).then_some(target)
+    let top = |i: usize| heights[..i].iter().sum::<f64>();
+    let place = top(source) + dy;
+    let last = heights.len() - 1;
+    if place < -heights[0] / 2.0 || place > top(last) + heights[last] / 2.0 {
+        return None;
+    }
+    let distance = |i: &usize| (top(*i) - place).abs();
+    let target = (0..heights.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    (target != source).then_some(target)
 }
 
 /// Move dock `source` to position `target`, shifting the docks in between
@@ -1933,7 +1933,7 @@ mod tests {
     #[test]
     fn drag_drop_target_counts_whole_rows_moved() {
         // 4 docks, 160px rows, dragging dock 1.
-        let target = |dy| drag_drop_target(1, 4, dy, 160.0);
+        let target = |dy| drag_drop_target(1, &[160.0; 4], dy);
         assert_eq!(target(160.0), Some(2));
         assert_eq!(target(-160.0), Some(0));
         assert_eq!(target(330.0), Some(3), "two rows down, plus a bit");
@@ -1943,8 +1943,20 @@ mod tests {
         assert_eq!(target(800.0), None);
         assert_eq!(target(-800.0), None);
         // Before the first layout pass a dock can report zero size.
-        assert_eq!(drag_drop_target(0, 3, 100.0, 0.0), None);
-        assert_eq!(drag_drop_target(3, 3, -160.0, 160.0), None);
+        assert_eq!(drag_drop_target(0, &[0.0; 3], 100.0), None);
+        assert_eq!(drag_drop_target(3, &[160.0; 3], -160.0), None);
+    }
+
+    #[test]
+    fn drag_drop_target_allows_for_collapsed_docks() {
+        // Tops at 0, 160, 184 and 208.
+        let target = |source, dy| drag_drop_target(source, &[160.0, 24.0, 24.0, 160.0], dy);
+        assert_eq!(target(0, 160.0), Some(1));
+        assert_eq!(target(0, 190.0), Some(2));
+        assert_eq!(target(1, 24.0), Some(2));
+        assert_eq!(target(1, -100.0), Some(0));
+        assert_eq!(target(1, 5.0), None);
+        assert_eq!(target(3, -24.0), Some(2));
     }
 
     /// Three single-channel docks, for the reorder/merge tests below.

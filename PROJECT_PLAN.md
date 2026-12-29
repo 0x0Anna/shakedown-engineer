@@ -19,15 +19,15 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Session model, laps, stage detection, run comparison, math channels, CSV export | `sde-core` | Done; stage detection and run comparison have no screen |
 | Setup model, diff, RBR and AC Rally adapters | `sde-setup` | Done |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
-| Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Library done, no screen |
+| Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
 | Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
 | Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
-| Graph worksheets, lap comparison, setup panel, stage map and car view, RBR replay matching | `sde-app` | Done |
+| Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, stage map and car view, RBR replay matching | `sde-app` | Done |
 
 ### Next, in order
 
 1. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
-2. Analysis and run comparison screens. `AppState` holds one session; this
+2. Run comparison screen, with two analysis reports side by side. `AppState` holds one session; this
    needs two.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
@@ -59,7 +59,7 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
   A pause adds its length to stage time, sector and delta, and is not flagged.
 - The AC Rally save does not say which setup was active in a run, nor the range,
   step or (mostly) unit of a value. The user links setups to runs.
-- `sde-app` remembers the RBR install root and nothing else: no saved worksheets.
+- `sde-app` remembers the RBR install root and the panel layout: no saved worksheets.
 - Telemetry and replays are matched by file time, or picked by hand.
 - No `.ld` from MoTeC hardware has been tested; every file so far has `shift == 0`.
 - RSF captures cover one car on tarmac. The fixed-point channel list needs checking

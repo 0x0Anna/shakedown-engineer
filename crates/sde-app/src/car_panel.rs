@@ -50,6 +50,17 @@ pub fn real_car(recording: &Path, root: &Path) -> Option<RealCar> {
     })
 }
 
+/// The analysis settings, with the car's own dimensions if they are known.
+pub fn analysis_config(car: Option<&RealCar>) -> AnalysisConfig {
+    let mut config = AnalysisConfig::default();
+    if let Some(car) = car {
+        config.geometry.front_track_mm = car.model.front_track_mm;
+        config.geometry.rear_track_mm = car.model.rear_track_mm;
+        config.geometry.wheelbase_mm = car.model.wheelbase_mm;
+    }
+    config
+}
+
 /// What the panel needs between cursor moves.
 pub struct CarPanel {
     replay: Replay,
@@ -79,13 +90,8 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     };
     let key = (state.session_generation, current_ranges(session, state));
     if state.car_panel.as_ref().is_none_or(|p| p.key != key) {
-        let mut config = AnalysisConfig::default();
         let car = state.real_car.as_ref();
-        if let Some(car) = car {
-            config.geometry.front_track_mm = car.model.front_track_mm;
-            config.geometry.rear_track_mm = car.model.rear_track_mm;
-            config.geometry.wheelbase_mm = car.model.wheelbase_mm;
-        }
+        let config = analysis_config(car);
         let replay = Replay::new(session, &key.1, &config);
         state.car_panel = Some(CarPanel {
             outline: car.map_or_else(
@@ -550,10 +556,15 @@ fn steering_text(steering: Option<Steering>) -> String {
     } else {
         s.value
     };
-    match s.unit {
-        Unit::Ratio => format!("Steering {:.0}%{side}", shown * 100.0),
-        _ => format!("Steering {shown:.0}\u{b0}{side}"),
+    let amount = match s.unit {
+        Unit::Ratio => format!("{:.0}%", shown * 100.0),
+        _ => format!("{shown:.0}\u{b0}"),
+    };
+    // Which way means nothing once it rounds to straight ahead.
+    if ["0%", "0\u{b0}", "-0\u{b0}", "-0%"].contains(&amount.as_str()) {
+        return "Steering straight".into();
     }
+    format!("Steering {amount}{side}")
 }
 
 fn body_text(body: Body) -> String {
@@ -665,6 +676,10 @@ mod tests {
             "Steering 90\u{b0} right"
         );
         assert_eq!(steering(-90.0, Unit::Degrees, None), "Steering -90\u{b0}");
+        assert_eq!(
+            steering(-0.002, Unit::Ratio, Some(-0.002)),
+            "Steering straight"
+        );
         assert_eq!(steering_text(None), "Steering not recorded");
         let body = Body {
             roll_deg: -1.25,

@@ -7,6 +7,7 @@
 //! writes Windows-style relative paths regardless of host OS), and it's
 //! worth unit testing without a display.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use sde_setup::{Setup, SetupChange, SetupDiff};
@@ -56,6 +57,21 @@ impl SetupRow {
             detail: String::new(),
         }
     }
+}
+
+/// The rows left when the groups named in `folded` show only their header.
+#[must_use]
+pub fn fold(rows: Vec<SetupRow>, folded: &HashSet<String>) -> Vec<SetupRow> {
+    let mut hidden = false;
+    rows.into_iter()
+        .filter(|row| {
+            if row.is_group {
+                hidden = folded.contains(&row.label);
+                return true;
+            }
+            !hidden
+        })
+        .collect()
 }
 
 /// Locate the `.lsp` file a replay `.ini`'s `SetupName` refers to.
@@ -283,6 +299,26 @@ mod tests {
             text(&mut out, pressure);
         }
         std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn folded_groups_keep_only_their_header() {
+        let value = |label: &str| SetupRow {
+            is_group: false,
+            label: label.into(),
+            value: "1".into(),
+            detail: String::new(),
+        };
+        let rows = vec![
+            SetupRow::group("Tyres"),
+            value("a"),
+            value("b"),
+            SetupRow::group("Brakes"),
+            value("c"),
+        ];
+        let folded = HashSet::from(["Tyres".to_string(), "Gone".to_string()]);
+        let labels: Vec<_> = fold(rows, &folded).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["Tyres", "Brakes", "c"]);
     }
 
     #[test]

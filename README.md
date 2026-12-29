@@ -23,6 +23,14 @@ Working in the app:
   it, or Ctrl+drag to merge it into another as an overlay group), channel
   search, lap selection and
   comparison, math channels, timeline zoom/pan, and a time-or-distance x-axis.
+  Panels, their sections and single docks collapse and expand, and the layout
+  is remembered.
+- **Playback** — play a recording like a replay: the charts' cursor, the stage
+  map and the car view move together, at 0.1x to 16x, sample by sample, or
+  looping the zoomed part.
+- **Vehicle analysis** — findings and numbers on dampers, brakes, tyres, body
+  attitude, ABS/TC, lockups and jumps, for the part of the run on the charts,
+  with a report to save as Markdown or CSV.
 - **RBR/RSF integration** — install-root discovery, replay `.rpl`/`.ini`
   metadata, and a cross-check of the replay's recovery spots against the
   telemetry's own time penalties.
@@ -40,12 +48,22 @@ Library crates that are done but have no screens in the app yet:
 
 - **Setup development** (`sde-workbook`) — setup revisions per car, stage,
   surface and condition, linked to runs and driver feedback.
-- **Vehicle analysis** (`sde-analysis`) — dampers, ABS/TC, lockups, brakes, tyre
-  balance, jumps, and an engineer report.
 - **Maps and run comparison** (`sde-gis`, `sde-core`) — track map, corners,
   sector splits and time delta by distance.
 
 Setup screens are next.
+
+### Keys
+
+| Key | |
+|---|---|
+| Space | Play or pause |
+| Left, Right | One sample back or on |
+| Shift+Left, Shift+Right | 5 s back or on |
+| Home, End | Start or end |
+| Up, Down | Faster or slower |
+| Ctrl+1 to Ctrl+4 | Channels, map and car, analysis, setup panel |
+| Ctrl+scroll on a chart | Zoom; add Shift to pan |
 
 ## Workspace layout
 

@@ -2,7 +2,7 @@
 //! `acr_telemetry` `.csv` file, search/pick channels to add
 //! to a worksheet of stacked line-graph docks, optionally restrict the
 //! view to a single lap (or overlay several laps for comparison), and
-//! drag a shared vertical time cursor over the docks. See
+//! drag or play back a shared vertical time cursor over the docks. See
 //! PROJECT_PLAN.md for scope; see `graph.rs` for the pure plotting/lookup
 //! logic this file wires up to the UI.
 
@@ -21,7 +21,7 @@
 #![allow(clippy::doc_markdown, clippy::suboptimal_flops, clippy::too_many_lines)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -29,7 +29,9 @@ use slint::ComponentHandle;
 
 use sde_app::{graph, replay_check, setup_view};
 
+mod analysis_panel;
 mod car_panel;
+mod player;
 
 slint::include_modules!();
 
@@ -184,6 +186,15 @@ struct AppState {
     /// touches neither) can skip re-cloning every plotted channel's full
     /// sample arrays.
     plotted_key: Option<(u64, Vec<Vec<String>>)>,
+    /// Docks shown as their header only, by the channels in them.
+    collapsed_docks: HashSet<Vec<String>>,
+    /// Groups of the setup sheet and of the analysis that show only their
+    /// header, by name.
+    folded_setup_groups: HashSet<String>,
+    folded_metric_groups: HashSet<String>,
+    player: player::Player,
+    /// What the analysis panel shows. `None` while it has nothing to show.
+    report: Option<analysis_panel::Cached>,
     /// The stage map and car view. `None` until a file is loaded.
     car_panel: Option<car_panel::CarPanel>,
 }
@@ -195,6 +206,9 @@ const SCROLL_GESTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_mi
 
 const VIEW_WIDTH: f64 = 1000.0;
 const VIEW_HEIGHT: f64 = 1000.0;
+
+/// `dock-header-height` in `app.slint`.
+const COLLAPSED_DOCK_HEIGHT: f64 = 27.0;
 
 /// Number of y-axis gridlines drawn on a single-channel dock.
 const GRIDLINE_COUNT: usize = 4;
@@ -219,7 +233,7 @@ fn apply_install_root(window: &AppWindow, state: &Rc<RefCell<AppState>>, root: s
     let ngp_settings = sde_rbr::read_ngp_settings(&install_paths).ok();
 
     let mut status = if report.root_looks_valid() {
-        format!("RBR install root: {}", install_paths.root.display())
+        format!("RBR install root: {}.", install_paths.root.display())
     } else {
         format!(
             "Warning: {} doesn't look like an RBR install (missing RichardBurnsRally.ini and/or Plugins\\NGP\\Telemetry.ini).",
@@ -244,8 +258,132 @@ fn apply_install_root(window: &AppWindow, state: &Rc<RefCell<AppState>>, root: s
     window.set_install_status_visible(true);
 }
 
+type Flag = (&'static str, fn(&AppWindow) -> bool, fn(&AppWindow, bool));
+type Width = (
+    &'static str,
+    fn(&AppWindow) -> f32,
+    fn(&AppWindow, f32),
+    std::ops::RangeInclusive<f32>,
+);
+
+/// Which panels and sections are open, as saved between launches.
+const LAYOUT_FLAGS: [Flag; 12] = [
+    (
+        "channels_panel_visible",
+        AppWindow::get_channels_panel_visible,
+        AppWindow::set_channels_panel_visible,
+    ),
+    (
+        "car_panel_visible",
+        AppWindow::get_car_panel_visible,
+        AppWindow::set_car_panel_visible,
+    ),
+    (
+        "analysis_panel_visible",
+        AppWindow::get_analysis_panel_visible,
+        AppWindow::set_analysis_panel_visible,
+    ),
+    (
+        "setup_panel_visible",
+        AppWindow::get_setup_panel_visible,
+        AppWindow::set_setup_panel_visible,
+    ),
+    (
+        "channel_list_open",
+        AppWindow::get_channel_list_open,
+        AppWindow::set_channel_list_open,
+    ),
+    (
+        "math_open",
+        AppWindow::get_math_open,
+        AppWindow::set_math_open,
+    ),
+    ("map_open", AppWindow::get_map_open, AppWindow::set_map_open),
+    ("car_open", AppWindow::get_car_open, AppWindow::set_car_open),
+    (
+        "suspension_open",
+        AppWindow::get_suspension_open,
+        AppWindow::set_suspension_open,
+    ),
+    (
+        "scope_open",
+        AppWindow::get_scope_open,
+        AppWindow::set_scope_open,
+    ),
+    (
+        "findings_open",
+        AppWindow::get_findings_open,
+        AppWindow::set_findings_open,
+    ),
+    (
+        "status_open",
+        AppWindow::get_status_open,
+        AppWindow::set_status_open,
+    ),
+];
+
+/// Panel widths, with the limits their splitters have in `app.slint`.
+const LAYOUT_WIDTHS: [Width; 3] = [
+    (
+        "channels_width",
+        AppWindow::get_channels_width,
+        AppWindow::set_channels_width,
+        170.0..=420.0,
+    ),
+    (
+        "analysis_width",
+        AppWindow::get_analysis_width,
+        AppWindow::set_analysis_width,
+        300.0..=640.0,
+    ),
+    (
+        "setup_width",
+        AppWindow::get_setup_width,
+        AppWindow::set_setup_width,
+        300.0..=560.0,
+    ),
+];
+
+fn save_layout(window: &AppWindow) {
+    let Some(dir) = config_dir() else { return };
+    let mut settings = vec![(
+        "stacked",
+        f32::from(u8::from(window.get_layout_mode() != 0)),
+    )];
+    settings.extend(LAYOUT_FLAGS.map(|(name, get, _)| (name, f32::from(u8::from(get(window))))));
+    settings.extend(LAYOUT_WIDTHS.map(|(name, get, _, _)| (name, get(window))));
+    // Best effort, like the install root.
+    let _ = sde_app::config::save_layout(&dir, &settings);
+}
+
+fn restore_layout(window: &AppWindow) {
+    let Some(dir) = config_dir() else { return };
+    let saved = sde_app::config::load_layout(&dir);
+    if let Some(stacked) = saved.get("stacked") {
+        window.set_layout_mode(i32::from(*stacked != 0.0));
+    }
+    for (name, _, set) in LAYOUT_FLAGS {
+        if let Some(open) = saved.get(name) {
+            set(window, *open != 0.0);
+        }
+    }
+    for (name, _, set, limits) in LAYOUT_WIDTHS {
+        if let Some(width) = saved.get(name) {
+            set(window, width.clamp(*limits.start(), *limits.end()));
+        }
+    }
+}
+
+/// Add `name` to the set, or take it out if it is there.
+fn toggle_in<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, name: T) {
+    if !set.remove(&name) {
+        set.insert(name);
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
+    restore_layout(&window);
     let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState::default()));
 
     if let Some(root) = config_dir().and_then(|dir| sde_app::config::load_install_root(&dir)) {
@@ -617,7 +755,7 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let window_weak = window.as_weak();
         let state = state.clone();
-        window.on_dock_drag_moved(move |index, dy, cell_height, ctrl_held| {
+        window.on_dock_drag_moved(move |index, dy, open_height, ctrl_held| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
@@ -629,12 +767,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             state_mut.dock_drag_source = Some(source);
-            state_mut.dock_drag_target = graph::drag_drop_target(
-                source,
-                state_mut.dock_channels.len(),
-                f64::from(dy),
-                f64::from(cell_height),
-            );
+            let heights: Vec<f64> = state_mut
+                .dock_channels
+                .iter()
+                .map(|group| {
+                    if state_mut.collapsed_docks.contains(group) {
+                        COLLAPSED_DOCK_HEIGHT
+                    } else {
+                        f64::from(open_height)
+                    }
+                })
+                .collect();
+            state_mut.dock_drag_target = graph::drag_drop_target(source, &heights, f64::from(dy));
             state_mut.dock_drag_merges = ctrl_held;
             drop(state_mut);
             refresh_dock_drag_ui(&window, &state);
@@ -997,60 +1141,68 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    player::connect(&window, &state);
+    analysis_panel::connect(&window, &state);
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_layout_changed(move || {
+            if let Some(window) = window_weak.upgrade() {
+                save_layout(&window);
+                // It is not kept up to date while collapsed.
+                analysis_panel::refresh(&window, &state);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_dock_collapse_toggled(move |index| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let mut state = state.borrow_mut();
+            let group = usize::try_from(index)
+                .ok()
+                .and_then(|i| state.dock_channels.get(i).cloned());
+            if let Some(group) = group {
+                toggle_in(&mut state.collapsed_docks, group);
+                refresh_collapsed_docks(&window, &mut state);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_setup_group_toggled(move |name| {
+            if let Some(window) = window_weak.upgrade() {
+                toggle_in(
+                    &mut state.borrow_mut().folded_setup_groups,
+                    name.to_string(),
+                );
+                refresh_setup_panel(&window, &state);
+            }
+        });
+    }
+
     {
         let window_weak = window.as_weak();
         // Last use of the outer `state` Rc in `main`, so it can just be
         // moved into this closure instead of cloned.
-        window.on_cursor_moved(move |fraction| {
+        window.on_setup_groups_folded(move |fold| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let shared = &state;
-            let state = shared.borrow();
-            let Some(session) = state.session.as_ref() else {
-                return;
-            };
-            let ranges = current_ranges(session, &state);
-            let (ranges, time_span) = graph::apply_zoom(&ranges, state.zoom);
-            if ranges.is_empty() {
-                return;
+            state.borrow_mut().folded_setup_groups.clear();
+            if fold {
+                let rows = setup_rows(&state.borrow());
+                let groups = rows.into_iter().filter(|r| r.is_group).map(|r| r.label);
+                state.borrow_mut().folded_setup_groups.extend(groups);
             }
-
-            let distance_channel = session
-                .key_channel_map
-                .distance
-                .as_deref()
-                .and_then(|name| session.channels.get(name));
-            let times = cursor_abs_times(
-                &ranges,
-                time_span,
-                f64::from(fraction),
-                state.axis_mode,
-                distance_channel,
-            );
-
-            let abs_times: Vec<f64> = times.iter().copied().flatten().collect();
-
-            let cursor_values: Vec<slint::SharedString> = state
-                .dock_channels
-                .iter()
-                .map(|group| cursor_text_for_group(&state, group, &abs_times).into())
-                .collect();
-
-            let readout = match (state.axis_mode, distance_channel) {
-                (graph::AxisMode::Distance, Some(dist_ch)) => {
-                    let axis_span = graph::distance_axis_span(dist_ch, &ranges);
-                    format!("d = {:.1} m", f64::from(fraction) * axis_span)
-                }
-                _ => format!("t = {:.1} ms", f64::from(fraction) * time_span),
-            };
-
-            window.set_cursor_visible(true);
-            window.set_cursor_fraction(fraction);
-            window.set_cursor_time_text(readout.into());
-            window.set_cursor_values(slint::ModelRc::new(slint::VecModel::from(cursor_values)));
-            drop(state);
-            car_panel::set_cursor(&window, shared, times);
+            refresh_setup_panel(&window, &state);
         });
     }
 
@@ -1228,6 +1380,19 @@ fn current_range(session: &sde_core::Session, lap_index: usize) -> Option<(f64, 
     } else {
         Some(graph::session_time_range(session))
     }
+}
+
+/// Push which docks are collapsed into the window. Kept out of `DockData` so
+/// that collapsing one does not rebuild every plot.
+fn refresh_collapsed_docks(window: &AppWindow, state: &mut AppState) {
+    let docks = &state.dock_channels;
+    // A dock that was removed or merged comes back open.
+    state.collapsed_docks.retain(|group| docks.contains(group));
+    let collapsed = docks.iter().map(|g| state.collapsed_docks.contains(g));
+    let collapsed: Vec<bool> = collapsed.collect();
+    let count = collapsed.iter().filter(|c| **c).count();
+    window.set_dock_collapsed_count(i32::try_from(count).unwrap_or(0));
+    window.set_dock_collapsed(to_bool_model(collapsed));
 }
 
 /// Push the in-progress dock drag (which dock is being dragged, which one
@@ -1506,7 +1671,7 @@ fn pick_setup_path(
 /// panel's primary setup, and show the panel. A file that doesn't load
 /// leaves the panel's sheet alone and says why in its subtitle.
 fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
-    window.set_setup_panel_visible(true);
+    window.invoke_open_panel(3);
     match setup_view::load_setup_file(path) {
         Ok((setup, saved)) => {
             {
@@ -1525,6 +1690,15 @@ fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Pat
     }
 }
 
+/// Every row of the setup sheet, or of the comparison.
+fn setup_rows(state: &AppState) -> Vec<setup_view::SetupRow> {
+    match (&state.setup, &state.setup_compare) {
+        (Some(left), Some(right)) => setup_view::rows_for_diff(&sde_setup::diff(left, right)),
+        (Some(setup), None) => setup_view::rows_for_setup(setup),
+        (None, _) => Vec::new(),
+    }
+}
+
 /// Push the setup panel's contents into the window: the whole sheet, or
 /// only what differs once a comparison setup is picked.
 ///
@@ -1535,7 +1709,7 @@ fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Pat
 fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let state = state.borrow();
 
-    let (title, subtitle, rows, comparing) = match (&state.setup, &state.setup_compare) {
+    let (title, subtitle, comparing) = match (&state.setup, &state.setup_compare) {
         (Some(left), Some(right)) => {
             let diff = sde_setup::diff(left, right);
             let subtitle = if diff.is_empty() {
@@ -1543,12 +1717,7 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             } else {
                 format!("{} values differ", diff.change_count())
             };
-            (
-                format!("{} → {}", left.name, right.name),
-                subtitle,
-                setup_view::rows_for_diff(&diff),
-                true,
-            )
+            (format!("{} → {}", left.name, right.name), subtitle, true)
         }
         (Some(setup), None) => (
             setup.name.clone(),
@@ -1558,7 +1727,6 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 setup.groups.len(),
                 setup.source
             ),
-            setup_view::rows_for_setup(setup),
             false,
         ),
         (None, _) => (
@@ -1566,10 +1734,10 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             "No setup loaded. Set an RBR install root and load a run to \
              resolve its setup automatically, or open one directly."
                 .to_string(),
-            Vec::new(),
             false,
         ),
     };
+    let rows = setup_view::fold(setup_rows(&state), &state.folded_setup_groups);
 
     // Which of the save's setups the picker stands on: the one it would
     // change. -1 (nothing) once a sheet from elsewhere has taken over.
@@ -1601,6 +1769,7 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             .map(|row| SetupRowData {
                 is_two_line: row.is_two_line(),
                 is_group: row.is_group,
+                open: row.is_group && !state.folded_setup_groups.contains(&row.label),
                 label: row.label.into(),
                 value: row.value.into(),
                 detail: row.detail.into(),
@@ -1693,6 +1862,8 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
             window.set_axis_mode_label("Time".into());
             window.set_axis_distance_available(false);
             car_panel::refresh(window, state);
+            analysis_panel::refresh(window, state);
+            player::show(window, state);
             return;
         }
     };
@@ -1762,6 +1933,8 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
         state.compare_lap_indices.clear();
         state.math_channel_names.clear();
         state.zoom = None;
+        state.collapsed_docks.clear();
+        state.player.rewind();
         // Replay info describes exactly one telemetry file, so it's reset
         // on every new (successful) load — see the field's doc comment —
         // then repopulated here if auto-pairing found a match.
@@ -1811,10 +1984,13 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
 fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     replot_docks(window, state);
     car_panel::refresh(window, state);
+    analysis_panel::refresh(window, state);
+    player::show(window, state);
 }
 
 fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
+    refresh_collapsed_docks(window, &mut state);
     let Some(session) = state.session.as_ref() else {
         return;
     };
