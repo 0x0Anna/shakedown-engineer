@@ -42,7 +42,8 @@ Working in the app:
   answers and recommends changes; tick the ones to try and save them as a new
   setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
   checked against the setup first, and a file that is replaced is backed up to
-  `%APPDATA%\sde-app\setup-backups`. Close AC Rally before saving to it.
+  `%APPDATA%\sde-app\setup-backups` (on Linux, `~/.config/sde-app/setup-backups`).
+  Close AC Rally before saving to it.
 - **Assetto Corsa Rally** — telemetry from [acr_telemetry](https://github.com/0x0Anna/acr_telemetry)'s
   `acr_export --csv` (about 196 channels; on game 0.7 many, such as damage,
   tyre wear and per-zone tyre temperatures, are always zero because the game
@@ -85,7 +86,8 @@ goes.
   It needs 30-day data retention, so it does not work for an organization with
   zero data retention.
 - **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
-  is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`.
+  is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`
+  (on Linux, `~/.config/sde-app/assistant.txt`).
 - **LM Studio** or **llama.cpp**, on this computer or another one in your
   network: start the server, then press Connect. For another computer, enter its
   address, such as `192.168.1.5:1234`, and let its server accept connections from

@@ -370,8 +370,12 @@ fn save(state: &mut AppState, new_name: Option<&str>) -> Result<String, String> 
         saved.setup.name
     );
     if let Some(backup) = &saved.backup {
-        let name = backup.file_name().unwrap_or_default().to_string_lossy();
-        text += &format!(" Backup: %APPDATA%\\sde-app\\setup-backups\\{name}");
+        if cfg!(windows) {
+            let name = backup.file_name().unwrap_or_default().to_string_lossy();
+            text += &format!(" Backup: %APPDATA%\\sde-app\\setup-backups\\{name}");
+        } else {
+            text += &format!(" Backup: {}", backup.display());
+        }
     }
     if is_acr {
         state.saved_setups = sde_setup::acr::load_sav(&saved.path).unwrap_or_default();

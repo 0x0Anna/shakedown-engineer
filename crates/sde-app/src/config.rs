@@ -4,17 +4,34 @@
 //!
 //! Deliberately minimal: one plain-text file holding the path, and one with
 //! a `name=number` line per layout setting. Read/write are pure functions over an explicit `config_dir`
-//! (OS-specific resolution of *where* that directory is lives in
-//! `main.rs`, which is the one place that already knows about the host
-//! platform), so both are unit testable against a temp directory without
-//! touching the user's real `%APPDATA%`.
+//! ([`default_dir`] says where that is on each platform), so both are unit
+//! testable against a temp directory without touching the user's real settings.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const CONFIG_FILE_NAME: &str = "install_root.txt";
 const LAYOUT_FILE_NAME: &str = "layout.txt";
+
+/// The app's own folder: `%APPDATA%\sde-app` on Windows, elsewhere
+/// `$XDG_CONFIG_HOME/sde-app`, or `~/.config/sde-app` if that is not set.
+///
+/// `var` looks up an environment variable. `None` if none of them is set.
+#[must_use]
+pub fn default_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let folder = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) {
+        folder("APPDATA")
+    } else {
+        // The XDG specification says to ignore a relative path.
+        folder("XDG_CONFIG_HOME")
+            .filter(|dir| dir.is_absolute())
+            .or_else(|| folder("HOME").map(|home| home.join(".config")))
+    };
+    base.map(|dir| dir.join("sde-app"))
+}
 
 /// Read a previously saved install root from
 /// `config_dir/install_root.txt`, if present.
@@ -81,6 +98,36 @@ mod tests {
             "sde-app-config-test-{label}-{}",
             std::process::id()
         ))
+    }
+
+    fn dir_with(vars: &[(&str, &str)]) -> Option<PathBuf> {
+        default_dir(|name| {
+            let found = vars.iter().find(|(n, _)| *n == name);
+            found.map(|(_, value)| OsString::from(value))
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_default_folder_is_in_appdata() {
+        let expected = Path::new("C:\\Roaming").join("sde-app");
+        assert_eq!(dir_with(&[("APPDATA", "C:\\Roaming")]), Some(expected));
+        assert_eq!(dir_with(&[("HOME", "C:\\Users\\someone")]), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_default_folder_follows_xdg_then_home() {
+        let home = ("HOME", "/home/someone");
+        let in_home = Some(PathBuf::from("/home/someone/.config/sde-app"));
+        assert_eq!(
+            dir_with(&[("XDG_CONFIG_HOME", "/settings"), home]),
+            Some(PathBuf::from("/settings/sde-app"))
+        );
+        assert_eq!(dir_with(&[home]), in_home);
+        assert_eq!(dir_with(&[("XDG_CONFIG_HOME", ""), home]), in_home);
+        assert_eq!(dir_with(&[("XDG_CONFIG_HOME", "relative"), home]), in_home);
+        assert_eq!(dir_with(&[]), None);
     }
 
     #[test]

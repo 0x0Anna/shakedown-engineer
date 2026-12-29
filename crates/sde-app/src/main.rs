@@ -219,12 +219,11 @@ const COLLAPSED_DOCK_HEIGHT: f64 = 27.0;
 /// Number of y-axis gridlines drawn on a single-channel dock.
 const GRIDLINE_COUNT: usize = 4;
 
-/// Where the install-root config file lives: `%APPDATA%\sde-app\` on
-/// Windows (this app's only target platform today — see `Cargo.toml`).
-/// `None` if `%APPDATA%` isn't set, in which case the install root simply
-/// isn't persisted rather than the app failing to start.
+/// Where the app keeps its settings and setup backups; see
+/// [`sde_app::config::default_dir`]. `None` if the environment doesn't say, in
+/// which case settings aren't persisted rather than the app failing to start.
 fn config_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| std::path::PathBuf::from(appdata).join("sde-app"))
+    sde_app::config::default_dir(|name| std::env::var_os(name))
 }
 
 /// Resolve `root` into [`sde_rbr::InstallPaths`], validate it, read the
