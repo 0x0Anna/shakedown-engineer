@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 sde-analysis = { path = "../sde-analysis" }
+sde-assistant = { path = "../sde-assistant" }
 sde-core = { path = "../sde-core" }
 sde-gis = { path = "../sde-gis" }
 sde-rbr = { path = "../sde-formats/rbr" }

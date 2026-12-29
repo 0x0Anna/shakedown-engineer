@@ -200,3 +200,8 @@ From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7
 decoded from one 0.7 save (4 cars, 8 setups). It holds saved setups only. A game
 update can change it; the parser reports an error rather than guessing. Confirmed
 units: tyre pressure psi, master cylinder mm.
+
+Two things matter for writing it. The `u32` right after the string
+`CarSetupsSaveGameData` is the number of bytes that follow that field. The nine
+bytes before a setup's name are the head of an Unreal `FText`: `u32` flags (0x02
+or 0x12 seen), `0xff`, `u32` 1.

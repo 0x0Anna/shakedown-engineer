@@ -11,6 +11,7 @@ members = [
     "crates/sde-analysis",
     "crates/sde-gis",
     "crates/sde-viz",
+    "crates/sde-assistant",
     "crates/sde-workbook",
     "crates/sde-cli",
     "crates/sde-app",

@@ -1,0 +1,248 @@
+//! The setup assistant: a conversation with Claude about one run and the
+//! setup it was driven on. Replies carry recommended changes as data, which
+//! [`Recommendation::check`] tests against the open setup; nothing here
+//! writes a file.
+//!
+//! # What is sent
+//!
+//! [`run_text`] and [`setup_text`], exactly as they return it, and what the
+//! user types. That is the analysis, the car and stage names, and the values
+//! of the setup next to the range the car's other setups use. Never the
+//! telemetry itself, nor the driver's name, file names, paths or the names
+//! of setups.
+//!
+//! The account is whatever the Anthropic SDK finds: `ANTHROPIC_API_KEY`, or
+//! the sign-in of `ant auth login`. This crate neither stores nor logs it.
+
+// As in the rest of the workspace: these fire on product names and on the
+// context-first doc style.
+#![allow(clippy::doc_markdown, clippy::too_long_first_doc_paragraph)]
+
+mod client;
+mod prompt;
+
+pub use client::{ask, Answer, Job};
+pub use prompt::{run_text, setup_text};
+
+use schemars::JsonSchema;
+use sde_setup::edit::{check, Checked};
+use sde_setup::Setup;
+use serde::{Deserialize, Serialize};
+
+/// What Claude answers with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Reply {
+    /// The answer to the driver, in plain text without Markdown.
+    pub answer: String,
+    /// Setup changes worth trying, most useful first. Empty if the question
+    /// does not call for any.
+    pub recommendations: Vec<Recommendation>,
+}
+
+/// One thing to try: all of its changes belong together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Recommendation {
+    /// The change in a few words, such as "Soften the rear anti-roll bar".
+    pub title: String,
+    /// Why, naming the evidence it rests on.
+    pub reason: String,
+    /// What may get worse.
+    pub trade_off: String,
+    pub changes: Vec<ProposedChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProposedChange {
+    /// The group, copied from the setup table.
+    pub group: String,
+    /// The key, copied from the setup table.
+    pub key: String,
+    /// The new value in the unit of the table, without the unit.
+    pub value: String,
+}
+
+impl Recommendation {
+    /// The changes that can be made to `setup`.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be applied. One bad change rejects them all, since half
+    /// a recommendation (one side of the car, say) is another one.
+    pub fn check(&self, setup: &Setup, siblings: &[Setup]) -> Result<Vec<Checked>, String> {
+        let mut checked: Vec<Checked> = Vec::new();
+        for c in &self.changes {
+            let one = check(setup, siblings, &c.group, &c.key, &c.value)?;
+            let same =
+                |o: &Checked| o.change.group == one.change.group && o.change.key == one.change.key;
+            if checked.iter().any(same) {
+                return Err(format!("{} is given twice.", one.label));
+            }
+            checked.push(one);
+        }
+        if checked.is_empty() {
+            return Err("It names no value to change.".into());
+        }
+        Ok(checked)
+    }
+}
+
+/// The conversation so far. Only finished exchanges are in it, so a failed
+/// or stopped question leaves no trace.
+#[derive(Debug, Clone, Default)]
+pub struct Conversation {
+    /// What was sent and the reply, as JSON.
+    turns: Vec<(String, String)>,
+    context: String,
+}
+
+/// A question ready to be sent.
+#[derive(Debug, Clone)]
+pub struct Question {
+    turns: Vec<(String, String)>,
+    text: String,
+    context: String,
+}
+
+impl Conversation {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.turns.is_empty()
+    }
+
+    /// `run` and `setup` are the texts of [`run_text`] and [`setup_text`].
+    /// They are only sent when they differ from the last ones.
+    #[must_use]
+    pub fn question(&self, run: Option<&str>, setup: Option<&str>, question: &str) -> Question {
+        let context = format!(
+            "<run>\n{}\n</run>\n<setup>\n{}\n</setup>",
+            run.unwrap_or("No recording is open."),
+            setup.unwrap_or("No setup is open, so recommend no changes to values.")
+        );
+        let question = question.trim();
+        let text = if context == self.context {
+            question.to_string()
+        } else {
+            format!("{context}\n\n{question}")
+        };
+        Question {
+            turns: self.turns.clone(),
+            text,
+            context,
+        }
+    }
+
+    /// Add an answered question.
+    pub fn add(&mut self, question: Question, reply: &Reply) {
+        let reply = serde_json::to_string(reply).unwrap_or_default();
+        self.turns.push((question.text, reply));
+        self.context = question.context;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sde_setup::{SetupEntry, SetupGroup, SetupValue};
+
+    fn setup(name: &str, bar: f64, pads: &str) -> Setup {
+        let entry = |key: &str, value| SetupEntry {
+            key: key.into(),
+            label: key.into(),
+            value,
+            unit: None,
+        };
+        Setup {
+            name: name.into(),
+            source: "Test".into(),
+            car: Some("Fabia".into()),
+            groups: vec![SetupGroup {
+                key: "Axles".into(),
+                name: "Axles".into(),
+                entries: vec![
+                    entry("Rear", SetupValue::Number(bar)),
+                    entry("Pads", SetupValue::Text(pads.into())),
+                    entry("Same", SetupValue::Number(1.0)),
+                    entry("Mount", SetupValue::Vector(vec![1.0, 2.0])),
+                ],
+            }],
+        }
+    }
+
+    fn recommend(changes: &[(&str, &str)]) -> Recommendation {
+        Recommendation {
+            title: String::new(),
+            reason: String::new(),
+            trade_off: String::new(),
+            changes: changes
+                .iter()
+                .map(|(key, value)| ProposedChange {
+                    group: "Axles".into(),
+                    key: (*key).into(),
+                    value: (*value).into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn one_bad_change_rejects_the_recommendation() {
+        let open = setup("a", 9000.0, "Soft");
+        let others = [setup("b", 12000.0, "Hard")];
+        let check = |c: &[(&str, &str)]| recommend(c).check(&open, &others);
+        assert_eq!(
+            check(&[("Rear", "8000"), ("Pads", "hard")]).unwrap().len(),
+            2
+        );
+        assert!(check(&[("Rear", "8000"), ("Pads", "Ceramic")]).is_err());
+        assert!(check(&[("Rear", "8000"), ("rear", "7000")]).is_err());
+        assert!(check(&[]).is_err());
+    }
+
+    #[test]
+    fn the_setup_is_sent_with_what_other_setups_use_but_no_names() {
+        let open = setup("Anna's secret", 9000.0, "Soft");
+        let text = setup_text(&open, &[setup("Bob's", 12000.0, "Hard")]);
+        assert!(
+            text.contains("Axles | Rear | 9000 | 9000 to 12000"),
+            "{text}"
+        );
+        assert!(text.contains("Axles | Pads | Soft | options: Hard, Soft"));
+        assert!(text.contains("Axles | Same | 1 | the same"));
+        assert!(!text.contains("Mount") && !text.contains("Anna") && !text.contains("Bob"));
+    }
+
+    #[test]
+    fn the_run_is_sent_without_driver_file_or_date() {
+        let metadata = [
+            ("Driver", "Anna"),
+            ("Vehicle", "Fabia"),
+            ("Venue", "Loutraki"),
+        ];
+        let times = vec![0.0, 1000.0, 2000.0];
+        let speed = sde_core::Channel {
+            name: "Speed".into(),
+            units: "km/h".into(),
+            dec_pts: 0,
+            interpolate: true,
+            timecodes: times.clone(),
+            values: times,
+        };
+        let session = sde_core::Session {
+            channels: [("Speed".to_string(), speed)].into(),
+            laps: vec![],
+            metadata: metadata.map(|(k, v)| (k.into(), v.into())).into(),
+            key_channel_map: Default::default(),
+            file_name: "C:/Users/anna/run.ld".into(),
+            time_penalties: vec![],
+        };
+        let range = sde_analysis::TimeRange::whole(&session);
+        let config = sde_analysis::AnalysisConfig::default();
+        let report = sde_analysis::RunReport::build(&session, range, &config).unwrap();
+        let text = run_text(&report);
+        assert!(
+            text.contains("Fabia") && text.contains("Loutraki"),
+            "{text}"
+        );
+        assert!(!text.to_lowercase().contains("anna") && !text.contains("run.ld"));
+    }
+}

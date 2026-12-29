@@ -82,7 +82,7 @@ pub fn from_saved(saved: &SavedSetup) -> Setup {
 /// Number if the value is one, or a `(Category:Number)` wrapper around one
 /// (`(MasterCylinders:19.05)`); otherwise text, with the `(Category:...)`
 /// wrapper removed so `(Pads:Type00_Soft)` shows as `Type00_Soft`.
-fn value_of(raw: &str) -> SetupValue {
+pub(crate) fn value_of(raw: &str) -> SetupValue {
     if let Ok(n) = raw.trim().parse::<f64>() {
         return SetupValue::Number(n);
     }

@@ -30,6 +30,7 @@ use slint::ComponentHandle;
 use sde_app::{graph, replay_check, setup_view};
 
 mod analysis_panel;
+mod assistant_panel;
 mod car_panel;
 mod player;
 
@@ -105,6 +106,8 @@ struct AppState {
     /// setup...". Reset alongside `replay_info` for the same reason: a
     /// previous run's setup would silently describe the wrong car.
     setup: Option<sde_setup::Setup>,
+    /// The file `setup` is in, where changes to it are saved.
+    setup_path: Option<std::path::PathBuf>,
     /// A second setup picked via "Compare...", diffed against `setup`.
     /// `None` means the panel shows the single sheet instead.
     setup_compare: Option<sde_setup::Setup>,
@@ -112,6 +115,8 @@ struct AppState {
     /// panel's picker. One `.sav` holds all of the player's setups, and
     /// nothing in it says which one a run used, so the user picks.
     saved_setups: Vec<sde_setup::Setup>,
+    /// The save `saved_setups` came from.
+    saves_path: Option<std::path::PathBuf>,
     all_channel_names: Vec<String>,
     filter_text: String,
     /// Whether the channel sidebar list includes channels
@@ -195,6 +200,7 @@ struct AppState {
     player: player::Player,
     /// What the analysis panel shows. `None` while it has nothing to show.
     report: Option<analysis_panel::Cached>,
+    assistant: assistant_panel::Assistant,
     /// The stage map and car view. `None` until a file is loaded.
     car_panel: Option<car_panel::CarPanel>,
 }
@@ -267,7 +273,7 @@ type Width = (
 );
 
 /// Which panels and sections are open, as saved between launches.
-const LAYOUT_FLAGS: [Flag; 12] = [
+const LAYOUT_FLAGS: [Flag; 13] = [
     (
         "channels_panel_visible",
         AppWindow::get_channels_panel_visible,
@@ -287,6 +293,11 @@ const LAYOUT_FLAGS: [Flag; 12] = [
         "setup_panel_visible",
         AppWindow::get_setup_panel_visible,
         AppWindow::set_setup_panel_visible,
+    ),
+    (
+        "assistant_panel_visible",
+        AppWindow::get_assistant_panel_visible,
+        AppWindow::set_assistant_panel_visible,
     ),
     (
         "channel_list_open",
@@ -323,7 +334,7 @@ const LAYOUT_FLAGS: [Flag; 12] = [
 ];
 
 /// Panel widths, with the limits their splitters have in `app.slint`.
-const LAYOUT_WIDTHS: [Width; 3] = [
+const LAYOUT_WIDTHS: [Width; 4] = [
     (
         "channels_width",
         AppWindow::get_channels_width,
@@ -341,6 +352,12 @@ const LAYOUT_WIDTHS: [Width; 3] = [
         AppWindow::get_setup_width,
         AppWindow::set_setup_width,
         300.0..=560.0,
+    ),
+    (
+        "assistant_width",
+        AppWindow::get_assistant_width,
+        AppWindow::set_assistant_width,
+        320.0..=640.0,
     ),
 ];
 
@@ -399,7 +416,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // `args_os`, since a path need not be valid Unicode.
     if let Some(path) = std::env::args_os().nth(1) {
         let path = Path::new(&path);
-        if setup_view::is_acr_save(path) {
+        if setup_view::is_setup_file(path) {
             open_setup_file(&window, &state, path);
         } else {
             load_file(&window, &state, path);
@@ -537,9 +554,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 // leaves whatever the panel had (possibly a manually opened
                 // sheet), rather than clearing the panel as a side effect of
                 // picking a replay.
-                if let Some(setup) = auto_resolve_setup(&state) {
+                if let Some((setup, path)) = auto_resolve_setup(&state) {
                     let mut state_mut = state.borrow_mut();
                     state_mut.setup = Some(setup);
+                    state_mut.setup_path = Some(path);
                     state_mut.setup_compare = None;
                 }
                 refresh_setup_panel(&window, &state);
@@ -586,6 +604,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     state.setup_compare = Some(setup);
                 } else {
                     state.setup = Some(setup);
+                    state.setup_path = state.saves_path.clone();
                 }
             }
             refresh_setup_panel(&window, &state);
@@ -1143,6 +1162,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     player::connect(&window, &state);
     analysis_panel::connect(&window, &state);
+    assistant_panel::connect(&window, &state);
 
     {
         let window_weak = window.as_weak();
@@ -1677,6 +1697,8 @@ fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Pat
             {
                 let mut state = state.borrow_mut();
                 state.setup = Some(setup);
+                state.setup_path = Some(path.to_path_buf());
+                state.saves_path = Some(path.to_path_buf());
                 state.saved_setups = saved;
                 // A newly picked *primary* setup invalidates any active
                 // comparison: the pair the user set up was between two
@@ -1707,7 +1729,8 @@ fn setup_rows(state: &AppState) -> Vec<setup_view::SetupRow> {
 /// the differentiated feature here, so the diff view is the one the panel
 /// switches to as soon as there's a second setup to show.
 fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let state = state.borrow();
+    let mut state = state.borrow_mut();
+    assistant_panel::setup_changed(window, &mut state);
 
     let (title, subtitle, comparing) = match (&state.setup, &state.setup_compare) {
         (Some(left), Some(right)) => {
@@ -1782,7 +1805,9 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 /// both an install root (to resolve RSF's install-relative `SetupName`)
 /// and a loaded replay `.ini`; a missing or unreadable file just means no
 /// setup, not an error worth surfacing over the telemetry itself.
-fn auto_resolve_setup(state: &Rc<RefCell<AppState>>) -> Option<sde_setup::Setup> {
+fn auto_resolve_setup(
+    state: &Rc<RefCell<AppState>>,
+) -> Option<(sde_setup::Setup, std::path::PathBuf)> {
     let state = state.borrow();
     let paths = state.install_paths.as_ref()?;
     let setup_name = state.replay_info.as_ref()?.car.setup_name.as_ref()?;
@@ -1792,7 +1817,7 @@ fn auto_resolve_setup(state: &Rc<RefCell<AppState>>) -> Option<sde_setup::Setup>
     // folder it lives in) — the replay does, so fill it in here where
     // both are in hand.
     setup.car.clone_from(&state.replay_info.as_ref()?.car.model);
-    Some(setup)
+    Some((setup, path))
 }
 
 fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
@@ -1950,7 +1975,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     let auto_setup = auto_resolve_setup(state);
     {
         let mut state = state.borrow_mut();
-        state.setup = auto_setup;
+        (state.setup, state.setup_path) = auto_setup.unzip();
         // A comparison pairs two specific sheets; the left one just
         // changed, so the pairing no longer means what the user set up.
         state.setup_compare = None;

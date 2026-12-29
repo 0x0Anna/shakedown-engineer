@@ -1,7 +1,7 @@
-import { Button, VerticalBox, HorizontalBox, LineEdit, ComboBox, ListView, ScrollView, CheckBox, Palette } from "std-widgets.slint";
+import { Button, VerticalBox, HorizontalBox, LineEdit, ComboBox, ListView, ScrollView, CheckBox, Palette, TextEdit, Spinner } from "std-widgets.slint";
 
 // The window, laid out like an IDE: a rail of buttons at each side opens and
-// collapses the tool windows (channels; map and car, analysis, setup) around
+// collapses the tool windows (channels; map and car, analysis, setup, assistant) around
 // the worksheet of channel docks, with playback controls and a status bar
 // below. Sections inside a tool window, and single docks, collapse to their
 // header. Which are open is pure UI state, held here and saved by Rust.
@@ -126,6 +126,23 @@ export struct FindingData {
 export struct MetricRowData {
     label: string,
     cells: [string],
+}
+
+export struct ChatEntryData {
+    from-driver: bool,
+    text: string,
+}
+
+// One thing the assistant recommends, checked against the open setup.
+export struct RecommendationData {
+    title: string,
+    reason: string,
+    trade-off: string,
+    changes: string, // old and new values, one per line
+    note: string, // what to watch out for, or why it cannot be used
+    usable: bool,
+    ticked: bool,
+    applied: bool,
 }
 
 export struct MetricGroupData {
@@ -812,6 +829,8 @@ export component AppWindow inherits Window {
     in-out property <length> channels-width: 220px;
     in-out property <length> analysis-width: 360px;
     in-out property <length> setup-width: 340px;
+    in-out property <bool> assistant-panel-visible: false;
+    in-out property <length> assistant-width: 380px;
     in-out property <bool> channel-list-open: true;
     in-out property <bool> math-open: false;
     in-out property <bool> map-open: true;
@@ -846,6 +865,35 @@ export component AppWindow inherits Window {
     callback metric-group-toggled(string);
     callback save-report();
 
+    // -- assistant panel (src/assistant_panel.rs) --
+    in property <[ChatEntryData]> chat: [];
+    in property <[RecommendationData]> recommendations: [];
+    in property <int> assistant-ticked-count: 0;
+    in property <bool> assistant-busy: false;
+    in property <string> assistant-status-text: "";
+    in property <string> assistant-setup-name: ""; // empty while no setup is open
+    in property <string> assistant-save-text: ""; // how the last save went
+    in property <bool> assistant-save-failed: false;
+    in-out property <string> assistant-question: "";
+    in-out property <string> assistant-new-name: "";
+    in-out property <bool> assistant-confirming: false; // asking before overwriting
+    callback assistant-asked(string);
+    callback assistant-answered(); // from the thread that waits for the answer
+    callback assistant-stopped();
+    callback assistant-cleared();
+    callback recommendation-ticked(int);
+    callback assistant-save-new(string);
+    callback assistant-overwrite();
+    public function scroll-chat() { talk.viewport-y = 0px; scroll-soon.running = true; }
+    scroll-soon := Timer {
+        interval: 50ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            talk.viewport-y = min(0px, talk.visible-height - talk.viewport-height);
+        }
+    }
+
     callback setup-group-toggled(string);
     callback setup-groups-folded(bool); // all of them, true to collapse
 
@@ -854,17 +902,20 @@ export component AppWindow inherits Window {
     callback dock-collapse-toggled(int); // index into `docks`
     property <length> dock-header-height: 27px;
 
-    // Which tool window: 0 channels, 1 map and car, 2 analysis, 3 setup.
+    // Which tool window: 0 channels, 1 map and car, 2 analysis, 3 setup,
+    // 4 assistant.
     pure function panel-visible(panel: int) -> bool {
         panel == 0 ? root.channels-panel-visible
             : panel == 1 ? root.car-panel-visible
-            : panel == 2 ? root.analysis-panel-visible : root.setup-panel-visible
+            : panel == 2 ? root.analysis-panel-visible
+            : panel == 3 ? root.setup-panel-visible : root.assistant-panel-visible
     }
     function set-panel(panel: int, open: bool) {
         if (panel == 0) { root.channels-panel-visible = open; }
         if (panel == 1) { root.car-panel-visible = open; }
         if (panel == 2) { root.analysis-panel-visible = open; }
         if (panel == 3) { root.setup-panel-visible = open; }
+        if (panel == 4) { root.assistant-panel-visible = open; }
     }
     pure function room-for-charts() -> length {
         root.width - 112px
@@ -872,6 +923,7 @@ export component AppWindow inherits Window {
             - (root.car-panel-visible ? 352px : 0px)
             - (root.analysis-panel-visible ? root.analysis-width : 0px)
             - (root.setup-panel-visible ? root.setup-width : 0px)
+            - (root.assistant-panel-visible ? root.assistant-width : 0px)
     }
     // Panels on the right stand side by side while there is room for them
     // and the charts; otherwise the one just opened takes the place of the
@@ -882,6 +934,7 @@ export component AppWindow inherits Window {
             if (panel != 1) { root.car-panel-visible = false; }
             if (panel != 2) { root.analysis-panel-visible = false; }
             if (panel != 3) { root.setup-panel-visible = false; }
+            if (panel != 4) { root.assistant-panel-visible = false; }
         }
         root.layout-changed();
     }
@@ -946,6 +999,7 @@ export component AppWindow inherits Window {
         KeyBinding { keys: @keys(Control + "2"); activated => { root.toggle-panel(1); } }
         KeyBinding { keys: @keys(Control + "3"); activated => { root.toggle-panel(2); } }
         KeyBinding { keys: @keys(Control + "4"); activated => { root.toggle-panel(3); } }
+        KeyBinding { keys: @keys(Control + "5"); activated => { root.toggle-panel(4); } }
         KeyBinding { keys: @keys(Space); activated => { root.play-toggled(); } }
         KeyBinding { keys: @keys(LeftArrow); activated => { root.playback-stepped(-1); } }
         KeyBinding { keys: @keys(RightArrow); activated => { root.playback-stepped(1); } }
@@ -1918,6 +1972,254 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // Assistant: a talk with Claude about the run and the setup,
+                // and what it recommends, to save into the setup file.
+                if root.assistant-panel-visible: Splitter {
+                    dragged(by) => { root.assistant-width = clamp(root.assistant-width - by, 320px, 640px); }
+                    released => { root.layout-changed(); }
+                }
+                Rectangle {
+                    width: root.assistant-panel-visible ? root.assistant-width : 0px;
+                    visible: root.assistant-panel-visible;
+                    clip: true;
+                    background: Theme.panel;
+                    VerticalLayout {
+                        x: 0px;
+                        width: root.assistant-width;
+                        ToolHeader {
+                            title: "Assistant";
+                            hide => { root.toggle-panel(4); }
+                        }
+                        talk := ScrollView {
+                            vertical-stretch: 1;
+                            viewport-width: root.assistant-width;
+                            viewport-height: max(self.visible-height, talk-content.preferred-height);
+                            talk-content := VerticalLayout {
+                                width: root.assistant-width;
+                                padding: 8px;
+                                padding-right: 14px;
+                                spacing: 8px;
+                                alignment: start;
+                                if root.chat.length == 0: Text {
+                                    text: "Ask about the run on the charts and the open setup. Say how the car felt: that counts as much as the numbers.\n\nThe answer comes from Claude. Asking sends your question, the analysis and the setup's values to Anthropic, on your own API account. The recording, your name and file names are not sent.";
+                                    font-size: 11px;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                                for entry in root.chat: Rectangle {
+                                    height: words.preferred-height;
+                                    background: entry.from-driver ? Theme.control : transparent;
+                                    border-radius: 4px;
+                                    words := VerticalLayout {
+                                        padding: entry.from-driver ? 7px : 2px;
+                                        Text {
+                                            text: entry.text;
+                                            font-size: 12px;
+                                            color: Theme.text;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                if root.assistant-busy: HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Spinner {
+                                        width: 16px;
+                                        height: 16px;
+                                        indeterminate: true;
+                                    }
+                                    Text {
+                                        text: "Thinking. This can take a minute.";
+                                        font-size: 11px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if root.assistant-status-text != "": Text {
+                                    text: root.assistant-status-text;
+                                    font-size: 11px;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                                for item[index] in root.recommendations: Rectangle {
+                                    height: advice.preferred-height;
+                                    background: Theme.window;
+                                    border-radius: 3px;
+                                    Rectangle {
+                                        x: 0px;
+                                        width: 3px;
+                                        background: item.ticked ? Theme.accent : Theme.line;
+                                    }
+                                    advice := VerticalLayout {
+                                        padding: 6px;
+                                        padding-left: 10px;
+                                        spacing: 4px;
+                                        CheckBox {
+                                            text: item.title;
+                                            enabled: item.usable;
+                                            checked: item.ticked;
+                                            toggled => { root.recommendation-ticked(index); }
+                                        }
+                                        if item.changes != "": Text {
+                                            text: item.changes;
+                                            font-size: 11px;
+                                            color: Theme.accent;
+                                            wrap: word-wrap;
+                                        }
+                                        Text {
+                                            text: item.reason;
+                                            font-size: 11px;
+                                            color: Theme.text;
+                                            wrap: word-wrap;
+                                        }
+                                        if item.trade-off != "": Text {
+                                            text: "Trade-off: " + item.trade-off;
+                                            font-size: 11px;
+                                            color: Theme.dim;
+                                            wrap: word-wrap;
+                                        }
+                                        if item.note != "": Text {
+                                            text: item.note;
+                                            font-size: 11px;
+                                            color: item.applied ? Theme.accent : Theme.warning;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 1px;
+                            background: Theme.line;
+                        }
+                        if root.assistant-save-text != "": Rectangle {
+                            // Wrapped text is only measured right against its width.
+                            height: saved.preferred-height + 8px;
+                            saved := Text {
+                                x: 8px;
+                                y: 8px;
+                                width: root.assistant-width - 16px;
+                                text: root.assistant-save-text;
+                                font-size: 11px;
+                                color: root.assistant-save-failed ? Theme.warning : Theme.text;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if root.assistant-ticked-count > 0 && !root.assistant-confirming: VerticalLayout {
+                            padding: 8px;
+                            padding-bottom: 0px;
+                            spacing: 6px;
+                            Text {
+                                text: "Save what is ticked";
+                                font-size: 11px;
+                                font-weight: 600;
+                                color: Theme.dim;
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "Name of the new setup";
+                                    text <=> root.assistant-new-name;
+                                    accepted(name) => { root.assistant-save-new(name); }
+                                }
+                                Button {
+                                    text: "Save as new";
+                                    primary: true;
+                                    clicked => { root.assistant-save-new(root.assistant-new-name); }
+                                }
+                                Button {
+                                    text: "Overwrite...";
+                                    clicked => { root.assistant-confirming = true; }
+                                }
+                            }
+                        }
+                        if root.assistant-ticked-count > 0 && root.assistant-confirming: VerticalLayout {
+                            padding: 8px;
+                            padding-bottom: 0px;
+                            spacing: 6px;
+                            Text {
+                                height: 30px; // two lines
+                                overflow: elide;
+                                text: "Overwrite \"" + root.assistant-setup-name + "\" with the ticked changes? The file as it is now is backed up first.";
+                                font-size: 11px;
+                                color: Theme.text;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+                                Button {
+                                    text: "Cancel";
+                                    clicked => { root.assistant-confirming = false; }
+                                }
+                                Button {
+                                    text: "Overwrite";
+                                    clicked => { root.assistant-overwrite(); }
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            if root.chat.length == 0: HorizontalLayout {
+                                spacing: 4px;
+                                ToggleChip {
+                                    text: "What to change first?";
+                                    clicked => { root.assistant-asked("What should I change first on this setup, and why?"); }
+                                }
+                                ToggleChip {
+                                    text: "Explain the findings";
+                                    clicked => { root.assistant-asked("Explain what stands out in this run and what causes it."); }
+                                }
+                            }
+                            TextEdit {
+                                height: 64px;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                                placeholder-text: "The rear steps out when I brake into hairpins...";
+                                text <=> root.assistant-question;
+                                key-pressed(event) => {
+                                    if (event.text == Key.Return && !event.modifiers.shift) {
+                                        root.assistant-asked(root.assistant-question);
+                                        return accept;
+                                    }
+                                    reject
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Text {
+                                    text: root.assistant-setup-name == "" ? "No setup is open" : "Setup: " + root.assistant-setup-name;
+                                    font-size: 11px;
+                                    color: Theme.dim;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                ToggleChip {
+                                    width: 76px;
+                                    text: "New talk";
+                                    enabled: root.chat.length > 0;
+                                    clicked => { root.assistant-cleared(); }
+                                }
+                                ToggleChip {
+                                    width: 64px;
+                                    active: true;
+                                    text: root.assistant-busy ? "Stop" : "Ask";
+                                    clicked => {
+                                        if (root.assistant-busy) {
+                                            root.assistant-stopped();
+                                        } else {
+                                            root.assistant-asked(root.assistant-question);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Rectangle {
                     width: 56px;
                     background: Theme.panel;
@@ -1940,6 +2242,12 @@ export component AppWindow inherits Window {
                             commands: "M 3 7 L 21 7 M 3 17 L 21 17 M 9 4 L 9 10 M 15 14 L 15 20";
                             active: root.setup-panel-visible;
                             clicked => { root.toggle-panel(3); }
+                        }
+                        RailButton {
+                            text: "Assistant";
+                            commands: "M 4 5 L 20 5 L 20 16 L 12 16 L 7 20 L 7 16 L 4 16 Z M 8 9 L 16 9 M 8 12 L 13 12";
+                            active: root.assistant-panel-visible;
+                            clicked => { root.toggle-panel(4); }
                         }
                     }
                 }

@@ -32,12 +32,7 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     let mut state = state.borrow_mut();
     let state = &mut *state;
-    let visible = state.session.as_ref().and_then(|session| {
-        let ranges = current_ranges(session, state);
-        let first = graph::apply_zoom(&ranges, state.zoom).0.first().copied()?;
-        Some((session, first, ranges[0].0))
-    });
-    let Some((session, range, start)) = visible else {
+    let Some((session, range, start)) = visible(state) else {
         state.report = None;
         clear(window, "Open a recording to analyse it.");
         return;
@@ -82,6 +77,26 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_analysis_note_text(note(&report).into());
     state.report = Some(Cached { key, report });
     show_groups(window, state);
+}
+
+/// The recording, the range on the graphs, and where the whole lap or run
+/// starts.
+fn visible(state: &AppState) -> Option<(&sde_core::Session, (f64, f64), f64)> {
+    let session = state.session.as_ref()?;
+    let ranges = current_ranges(session, state);
+    let first = graph::apply_zoom(&ranges, state.zoom).0.first().copied()?;
+    Some((session, first, ranges[0].0))
+}
+
+/// The report on what the graphs show, whether or not the panel is open.
+pub fn report(state: &AppState) -> Option<RunReport> {
+    let (session, range, _) = visible(state)?;
+    let key = (state.session_generation, range);
+    if let Some(cached) = state.report.as_ref().filter(|r| r.key == key) {
+        return Some(cached.report.clone());
+    }
+    let config = car_panel::analysis_config(state.real_car.as_ref());
+    RunReport::build(session, TimeRange::new(range.0, range.1), &config).ok()
 }
 
 fn clear(window: &AppWindow, why: &str) {

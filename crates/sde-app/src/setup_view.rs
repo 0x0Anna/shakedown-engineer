@@ -179,6 +179,15 @@ pub fn is_acr_save(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("sav"))
 }
 
+/// Whether `path` is named like a setup, not a recording.
+#[must_use]
+pub fn is_setup_file(path: &Path) -> bool {
+    is_acr_save(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lsp"))
+}
+
 /// Load a setup file: an RBR `.lsp` is one sheet, an AC Rally `.sav` holds
 /// all of the player's. Returns the sheet to show first, plus every sheet in
 /// the save (empty for `.lsp`) for the panel's picker.

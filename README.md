@@ -37,6 +37,11 @@ Working in the app:
 - **Setups** — a `.lsp` parser, a sim-agnostic setup model, a diff engine, and
   a setup panel that auto-resolves the loaded run's sheet and can show only
   what differs from another.
+- **Assistant** — ask Claude about the run on the charts and the open setup. It
+  answers and recommends changes; tick the ones to try and save them as a new
+  setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
+  checked against the setup first, and a file that is replaced is backed up to
+  `%APPDATA%\sde-app\setup-backups`. Close AC Rally before saving to it.
 - **Assetto Corsa Rally** — telemetry from [acr_telemetry](https://github.com/0x0Anna/acr_telemetry)'s
   `acr_export --csv` (about 196 channels; on game 0.7 many, such as damage,
   tyre wear and per-zone tyre temperatures, are always zero because the game
@@ -62,8 +67,22 @@ Setup screens are next.
 | Shift+Left, Shift+Right | 5 s back or on |
 | Home, End | Start or end |
 | Up, Down | Faster or slower |
-| Ctrl+1 to Ctrl+4 | Channels, map and car, analysis, setup panel |
+| Ctrl+1 to Ctrl+5 | Channels, map and car, analysis, setup, assistant panel |
 | Ctrl+scroll on a chart | Zoom; add Shift to pan |
+
+### Signing in for the assistant
+
+The assistant uses the Claude API on your own account, which is billed for it.
+Everything else works without it.
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+```
+
+A question sends your text, the analysis of the run (with the car and venue
+names) and the setup's values to Anthropic. The recording, the driver's name,
+file names and setup names are not sent. The model, Claude Opus 5.6, needs 30-day
+data retention, so it does not work for an organization with zero data retention.
 
 ## Workspace layout
 
@@ -75,7 +94,8 @@ crates/
 ├── sde-formats/acr/     # AC Rally: acr_telemetry's CSV export + the game's saved setups (.sav)
 ├── sde-formats/rbr/     # RBR/RSF companion files: install paths, replay .ini, .lsp setups
 ├── sde-core/            # Session/Channel/Lap data model, wraps sde-formats
-├── sde-setup/           # Sim-agnostic setup model + diff engine, and the RBR adapter
+├── sde-setup/           # Sim-agnostic setup model, diff engine, saving changes, per-sim adapters
+├── sde-assistant/       # Questions to Claude and the setup changes it recommends
 ├── sde-analysis/        # Vehicle analysis and engineer report
 ├── sde-gis/             # Track path, corners, map overlays, GeoJSON
 ├── sde-workbook/        # Setup revisions, runs and driver feedback

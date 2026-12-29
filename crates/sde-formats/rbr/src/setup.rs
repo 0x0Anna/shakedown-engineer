@@ -34,6 +34,7 @@
 //! sample file ends with three NUL bytes; stray bytes outside the
 //! expression are ignored.
 
+use std::ops::Range;
 use std::path::Path;
 
 use crate::error::RbrError;
@@ -237,6 +238,113 @@ fn parse_number(atom: &str) -> Option<f64> {
     atom.parse().ok()
 }
 
+/// The bytes of a setup with some values replaced, everything else (layout,
+/// whitespace, line ends, key order) as it was. Each change is
+/// section, key, and one text per value of that entry.
+///
+/// The result is parsed again and compared before it is returned.
+///
+/// # Errors
+///
+/// [`RbrError::CannotRewrite`] if an entry is not there, or not exactly once,
+/// or has another number of values, or a text is not a plain number.
+pub fn rewrite_lsp(
+    bytes: &[u8],
+    changes: &[(String, String, Vec<String>)],
+) -> Result<Vec<u8>, RbrError> {
+    let refuse = |reason: String| RbrError::CannotRewrite { reason };
+    let text = decode_text(bytes);
+    let mut expected = parse_lsp_str(&text);
+    let mut splices: Vec<(Range<usize>, &str)> = Vec::new();
+    for (section, key, values) in changes {
+        let spans = value_spans(&text, section, key);
+        let [spans] = spans.as_slice() else {
+            return Err(refuse(format!(
+                "{section} {key} is in the file {} times",
+                spans.len()
+            )));
+        };
+        let numbers: Option<Vec<f64>> = values.iter().map(|v| parse_number(v)).collect();
+        let numbers = numbers.filter(|n| n.len() == spans.len());
+        let entry = expected
+            .sections
+            .iter_mut()
+            .find(|s| s.name.eq_ignore_ascii_case(section))
+            .and_then(|s| {
+                let mut entries = s.entries.iter_mut();
+                entries.find(|e| e.key.eq_ignore_ascii_case(key))
+            });
+        let (Some(numbers), Some(entry)) = (numbers, entry) else {
+            return Err(refuse(format!("{values:?} does not fit {section} {key}")));
+        };
+        entry.values = numbers;
+        splices.extend(spans.iter().cloned().zip(values.iter().map(String::as_str)));
+    }
+    splices.sort_by_key(|(span, _)| span.start);
+
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut at = 0;
+    for (span, new) in splices {
+        if span.start < at {
+            return Err(refuse("a value was given twice".into()));
+        }
+        out.push_str(&text[at..span.start]);
+        out.push_str(new);
+        at = span.end;
+    }
+    out.push_str(&text[at..]);
+    if parse_lsp_str(&out) != expected {
+        return Err(refuse("the result did not read back as intended".into()));
+    }
+    // The way back from `decode_text`.
+    if std::str::from_utf8(bytes).is_ok() {
+        return Ok(out.into_bytes());
+    }
+    let latin1: Option<Vec<u8>> = out.chars().map(|c| u8::try_from(c).ok()).collect();
+    latin1.ok_or_else(|| refuse("the file's encoding is not understood".into()))
+}
+
+/// The text of every value in a setup, by section and key, as written.
+#[must_use]
+pub fn raw_values(bytes: &[u8], section: &str, key: &str) -> Option<Vec<String>> {
+    let text = decode_text(bytes);
+    let spans = value_spans(&text, section, key).into_iter().next()?;
+    Some(spans.into_iter().map(|s| text[s].to_string()).collect())
+}
+
+/// Where the values of each entry with this section and key are.
+fn value_spans(text: &str, section: &str, key: &str) -> Vec<Vec<Range<usize>>> {
+    let tokens = tokenize_spans(text);
+    let mut found: Vec<Vec<Range<usize>>> = Vec::new();
+    let mut in_section = false;
+    let mut in_entry = false;
+    for (i, (token, span)) in tokens.iter().enumerate() {
+        match token {
+            Token::Atom(name) if matches!(tokens.get(i + 1), Some((Token::Open, _))) => {
+                in_section = name.eq_ignore_ascii_case(section);
+                in_entry = false;
+            }
+            Token::Close => in_section = false,
+            Token::Atom(atom) if in_section => {
+                if parse_number(atom).is_none() {
+                    in_entry = atom.eq_ignore_ascii_case(key);
+                    if in_entry {
+                        found.push(Vec::new());
+                    }
+                } else if in_entry {
+                    if let Some(values) = found.last_mut() {
+                        values.push(span.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // As in `parse_section`: a key without values is the trailing list.
+    found.retain(|values| !values.is_empty());
+    found
+}
+
 #[derive(Debug, Clone, PartialEq)]
 enum Token {
     Open,
@@ -248,38 +356,45 @@ enum Token {
 }
 
 fn tokenize(text: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut chars = text.chars().peekable();
+    tokenize_spans(text).into_iter().map(|(t, _)| t).collect()
+}
 
-    while let Some(c) = chars.next() {
-        match c {
-            '(' => tokens.push(Token::Open),
-            ')' => tokens.push(Token::Close),
+/// The tokens, each with its byte range in `text`.
+fn tokenize_spans(text: &str) -> Vec<(Token, Range<usize>)> {
+    let mut tokens = Vec::new();
+    let mut chars = text.char_indices().peekable();
+
+    while let Some((start, c)) = chars.next() {
+        let token = match c {
+            '(' => Token::Open,
+            ')' => Token::Close,
             '"' => {
                 // Unterminated strings run to end of input rather than
                 // failing; there's no escape syntax in these files.
                 let mut s = String::new();
-                for c in chars.by_ref() {
+                for (_, c) in chars.by_ref() {
                     if c == '"' {
                         break;
                     }
                     s.push(c);
                 }
-                tokens.push(Token::Str(s));
+                Token::Str(s)
             }
-            c if c.is_whitespace() || c == '\0' => {}
+            c if c.is_whitespace() || c == '\0' => continue,
             c => {
                 let mut atom = String::from(c);
-                while let Some(&next) = chars.peek() {
+                while let Some(&(_, next)) = chars.peek() {
                     if next.is_whitespace() || matches!(next, '(' | ')' | '"' | '\0') {
                         break;
                     }
                     atom.push(next);
                     chars.next();
                 }
-                tokens.push(Token::Atom(atom));
+                Token::Atom(atom)
             }
-        }
+        };
+        let end = chars.peek().map_or(text.len(), |(i, _)| *i);
+        tokens.push((token, start..end));
     }
 
     tokens
@@ -448,5 +563,60 @@ mod tests {
                 "implausible tyre pressure {pressure} Pa in {rel}"
             );
         }
+    }
+
+    fn change(section: &str, key: &str, values: &[&str]) -> (String, String, Vec<String>) {
+        let values = values.iter().map(ToString::to_string).collect();
+        (section.to_string(), key.to_string(), values)
+    }
+
+    #[test]
+    fn rewriting_replaces_only_the_values_asked_for() {
+        let out = rewrite_lsp(
+            SAMPLE.as_bytes(),
+            &[
+                change("Car", "FrontRollBarStiffness", &["9000"]),
+                change("WheelLF", "vecTopMountPosition", &["+0.6", "-2.5", "+0.7"]),
+            ],
+        )
+        .unwrap();
+        let expected = SAMPLE
+            .replace("16000.000000", "9000")
+            .replace("+0.592000", "+0.6")
+            .replace("-2.557000", "-2.5")
+            .replace("+0.740000", "+0.7");
+        assert_eq!(String::from_utf8(out).unwrap(), expected);
+        assert_eq!(
+            rewrite_lsp(SAMPLE.as_bytes(), &[]).unwrap(),
+            SAMPLE.as_bytes()
+        );
+    }
+
+    #[test]
+    fn rewriting_keeps_bytes_that_are_not_utf8() {
+        let mut bytes = b"((\"R\xe9glage\"\r\n Car (\"Car\"\r\n A 1\r\n A\r\n )))".to_vec();
+        bytes.push(0);
+        let out = rewrite_lsp(&bytes, &[change("Car", "A", &["2.5"])]).unwrap();
+        let mut expected = bytes.clone();
+        let at = bytes.iter().position(|b| *b == b'1').unwrap();
+        expected.splice(at..=at, *b"2.5");
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn rewriting_refuses_what_it_cannot_place() {
+        for bad in [
+            change("Car", "Missing", &["1"]),
+            change("Nowhere", "MaxSteeringLock", &["1"]),
+            change("Car", "MaxSteeringLock", &["1", "2"]),
+            change("Car", "MaxSteeringLock", &["1) (x"]),
+            change("Car", "MaxSteeringLock", &["NaN"]),
+        ] {
+            assert!(rewrite_lsp(SAMPLE.as_bytes(), &[bad]).is_err());
+        }
+        let twice = change("Car", "MaxSteeringLock", &["0.5"]);
+        assert!(rewrite_lsp(SAMPLE.as_bytes(), &[twice.clone(), twice]).is_err());
+        let two = "((\"CarSetup\" Car (\"Car\" A 1 A 2 )))";
+        assert!(rewrite_lsp(two.as_bytes(), &[change("Car", "A", &["3"])]).is_err());
     }
 }

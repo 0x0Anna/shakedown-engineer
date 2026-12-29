@@ -17,12 +17,13 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 |---|---|---|
 | Telemetry: MoTeC `.ld`, iRacing `.ibt`, shtep `.tsv`, AC Rally CSV | `sde-formats/*` | Done |
 | Session model, laps, stage detection, run comparison, math channels, CSV export | `sde-core` | Done; stage detection and run comparison have no screen |
-| Setup model, diff, RBR and AC Rally adapters | `sde-setup` | Done |
+| Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; no written file has been loaded in either game yet |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
+| Questions to Claude, recommended setup changes | `sde-assistant` | Done; tested against a stand-in for the API only |
 | Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
 | Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
-| Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, stage map and car view, RBR replay matching | `sde-app` | Done |
+| Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
 
 ### Next, in order
 
@@ -34,7 +35,6 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 
 ### Later
 
-- Writing setups to the AC Rally save, once reading is proven on several real saves.
 - Video sync. NGP's `utcSystemTime` is a usable wall-clock anchor.
 - Dirt Rally and EA WRC setup adapters.
 - Indicators at the cursor for surface, ABS/TC and handbrake. iRacing enum labels
@@ -70,7 +70,8 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
 ```
 sde-formats/{motec,ibt,shtep,acr,rbr}   parsers, one crate per format
 sde-core                                session model; wraps the telemetry parsers
-sde-setup                               setup model, diff, per-sim adapters
+sde-setup                               setup model, diff, saving changes, per-sim adapters
+sde-assistant                           questions to Claude, checked setup changes
 sde-workbook  sde-analysis  sde-gis     setup development, analysis, maps
 sde-viz                                 car pose and its 2D drawings
 sde-cli       sde-app                   command line tools, Slint GUI
@@ -84,6 +85,7 @@ sde-cli       sde-app                   command line tools, Slint GUI
 - A format crate returns what the file says. State shared across formats, such as
   laps, belongs in `sde-core`; fixing one format's bad data belongs in its crate.
 - Per-sim setup adapters live in `sde-setup` and read the format crates' types.
+- Only `sde-assistant` uses the network, and only when the user asks a question.
 - `sde-core` does not know about replays; `sde-app` pairs a session with one.
 - Arithmetic belongs in Rust, not in `.slint` markup.
 
