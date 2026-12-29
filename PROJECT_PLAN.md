@@ -71,7 +71,8 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
   A pause adds its length to stage time, sector and delta, and is not flagged.
 - The AC Rally save does not say which setup was active in a run, nor the range,
   step or (mostly) unit of a value. The user links setups to runs.
-- `sde-app` remembers the RBR install root and the panel layout: no saved worksheets.
+- `sde-app` remembers the RBR install root, the panel layout and the recordings opened last: no saved
+  worksheets.
 - Telemetry and replays are matched by file time, or picked by hand.
 - No `.ld` from MoTeC hardware has been tested; every file so far has `shift == 0`.
 - RSF recordings of four cars load and give plausible reports. The fixed-point channel

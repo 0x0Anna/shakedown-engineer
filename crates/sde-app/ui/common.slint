@@ -1,0 +1,429 @@
+// Colours, data passed from Rust, and small widgets shared by the window.
+
+export global Theme {
+    out property <color> window: #15171c;
+    out property <color> panel: #1b1e24;
+    out property <color> header: #232730;
+    out property <color> control: #2a2f3a;
+    out property <color> hover: #353b48;
+    out property <color> line: #3a3f4b;
+    out property <color> accent: #4ea1ff;
+    out property <color> text: #e4e7ee;
+    out property <color> dim: #969cab;
+    out property <color> warning: #e6a44a;
+    out property <color> grid: #2a2f39;
+    out property <color> playhead: #ff5a5a;
+}
+
+export struct SeriesData {
+    commands: string,
+    color: color,
+    // Channel name this trace belongs to, but only set (non-"") when a
+    // dock overlays more than one channel — otherwise the dock header
+    // already names the (single) channel and the top `legend` property
+    // already names laps when comparing, so this would be redundant.
+    label: string,
+}
+
+export struct LegendEntry {
+    label: string,
+    color: color,
+}
+
+// A mark on a graph's axis: `at` is 0..1 from the top or the left, `label`
+// its formatted text (see `axis.rs`).
+export struct TickData {
+    at: float,
+    label: string,
+}
+
+// One line of the channel list: a topic, or a channel under one.
+export struct ChannelRowData {
+    is-topic: bool,
+    name: string,
+    count: int, // of channels in a topic
+    open: bool,
+    active: bool, // on a dock already
+    pending: bool, // queued (Ctrl+click) for a new overlay dock
+}
+
+// One outline of the car view (see `sde_viz::draw`), already coloured.
+export struct ShapeData {
+    commands: string,
+    fill: color,
+    stroke: color,
+}
+
+export struct CarDrawingData {
+    view-width: float,
+    view-height: float,
+    shapes: [ShapeData],
+}
+
+// One axle from behind, with a caption.
+export struct AxleData {
+    drawing: CarDrawingData,
+    text: string,
+}
+
+// A car on the stage map, as an outline in map pixels.
+export struct MapMarkerData {
+    commands: string,
+    color: color,
+}
+
+export struct DockData {
+    channel-name: string,
+    channel-units: string,
+    // One series per (channel, lap) combination in the dock: normally
+    // just one channel x one lap/"All"; more when comparing laps and/or
+    // overlaying multiple channels in one dock (see
+    // `graph::build_lap_comparison_plot`).
+    series: [SeriesData],
+    // One entry per distinct channel plotted in this dock, in the same
+    // color a channel's traces use — only populated when the dock
+    // overlays more than one channel (see `series`' `label`, which this
+    // parallels but without a duplicate row per compared lap). Backs the
+    // per-channel legend's remove control below.
+    channel-legend: [LegendEntry],
+    view-width: float,
+    view-height: float,
+    has-data: bool,
+    status-text: string,
+    // Y-axis scale labels; only populated for single-channel docks (an
+    // overlay dock has no single shared scale — see `replot` in
+    // main.rs). Empty for a no-data dock too.
+    gridlines: [TickData],
+    // The dock header's "value at rest" readout: the plotted channel(s)'
+    // value at the end of the active range(s), already formatted.
+    // Overridden live by the drag-cursor readout (`cursor-value`) while
+    // dragging.
+    latest-value-text: string,
+}
+
+// One line in the setup panel: either a group header or a value/diff row.
+// Flat rather than nested because that's what a `ListView` consumes — see
+// `setup_view::SetupRow`.
+export struct SetupRowData {
+    is-group: bool,
+    // The value goes below the label because both don't fit on one line.
+    is-two-line: bool,
+    label: string,
+    value: string,
+    // Percentage change on a diff row; empty otherwise.
+    detail: string,
+    // Group headers only: whether the group's rows are shown.
+    open: bool,
+}
+
+export struct FindingData {
+    severity: string,
+    color: color,
+    title: string,
+    // The numbers it rests on and the threshold, one per line.
+    evidence: string,
+    suggestion: string,
+}
+
+// One value, or one per wheel.
+export struct MetricRowData {
+    label: string,
+    cells: [string],
+}
+
+export struct ChatEntryData {
+    from-driver: bool,
+    text: string,
+}
+
+// One thing the assistant recommends, checked against the open setup.
+export struct RecommendationData {
+    title: string,
+    reason: string,
+    trade-off: string,
+    changes: string, // old and new values, one per line
+    note: string, // what to watch out for, or why it cannot be used
+    usable: bool,
+    ticked: bool,
+    applied: bool,
+}
+
+export struct MetricGroupData {
+    name: string,
+    open: bool,
+    has-wheels: bool,
+    rows: [MetricRowData],
+}
+
+export component CarDrawing {
+    in property <CarDrawingData> drawing;
+
+    for shape in root.drawing.shapes: Path {
+        width: 100%;
+        height: 100%;
+        commands: shape.commands;
+        fill: shape.fill;
+        stroke: shape.stroke;
+        stroke-width: 1.5px;
+        viewbox-width: root.drawing.view-width;
+        viewbox-height: root.drawing.view-height;
+        fit: contain;
+    }
+}
+
+export component ToggleChip {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: 28px;
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        background: root.active ? Theme.accent : touch.has-hover ? Theme.hover : Theme.control;
+        opacity: root.enabled ? 1.0 : 0.5;
+        border-radius: 3px;
+        Text {
+            text: root.text;
+            color: root.active ? #0d1016 : Theme.text;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            width: 100%;
+            height: 100%;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// A line drawing on a 24 x 24 grid.
+export component Icon {
+    in property <string> commands;
+    in property <color> color: Theme.dim;
+    in property <bool> filled;
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.commands;
+        stroke: root.color;
+        stroke-width: 1.6px;
+        fill: root.filled ? root.color : transparent;
+    }
+}
+
+export component Chevron inherits Icon {
+    in property <bool> open;
+    size: 12px;
+    commands: root.open ? "M 5 9 L 12 16 L 19 9" : "M 9 5 L 16 12 L 9 19";
+}
+
+export component IconButton {
+    in property <string> label; // for screen readers
+    in property <string> commands;
+    in property <bool> filled;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 26px;
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        border-radius: 3px;
+        opacity: root.enabled ? 1.0 : 0.4;
+        background: root.active ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
+        Icon {
+            commands: root.commands;
+            filled: root.filled;
+            size: 14px;
+            color: root.active ? #0d1016 : Theme.text;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// Opens and collapses one tool window.
+export component RailButton {
+    in property <string> text;
+    in property <string> commands;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 50px;
+    accessible-role: button;
+    accessible-label: root.text + " panel";
+    accessible-checkable: true;
+    accessible-checked: root.active;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        opacity: root.enabled ? 1.0 : 0.4;
+        background: root.active ? Theme.control : touch.has-hover ? Theme.header : transparent;
+        Rectangle {
+            x: 0px;
+            width: 2px;
+            background: root.active ? Theme.accent : transparent;
+        }
+        Icon {
+            y: 8px;
+            size: 20px;
+            commands: root.commands;
+            color: root.active ? Theme.text : Theme.dim;
+        }
+        Text {
+            y: 32px;
+            width: 100%;
+            horizontal-alignment: center;
+            text: root.text;
+            font-size: 11px;
+            color: root.active ? Theme.text : Theme.dim;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// Title bar of a tool window. The button collapses it to its rail.
+export component ToolHeader {
+    in property <string> title;
+    callback hide();
+    height: 28px;
+    Rectangle {
+        background: Theme.header;
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 2px;
+            padding-top: 2px;
+            padding-bottom: 2px;
+            Text {
+                text: root.title;
+                font-size: 12px;
+                font-weight: 600;
+                color: Theme.text;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            IconButton {
+                label: "Collapse " + root.title;
+                commands: "M 5 12 L 19 12";
+                clicked => { root.hide(); }
+            }
+        }
+    }
+}
+
+export component SectionHeader {
+    in property <string> title;
+    in property <bool> open;
+    // Shown at the right, such as a count.
+    in property <string> detail;
+    callback clicked();
+    height: 24px;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        background: touch.has-hover ? Theme.hover : Theme.header;
+        Chevron {
+            x: 6px;
+            open: root.open;
+        }
+        Text {
+            x: 24px;
+            width: parent.width - 24px - detail-text.width - 16px;
+            height: 100%;
+            text: root.title;
+            font-size: 11px;
+            font-weight: 600;
+            color: Theme.dim;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        detail-text := Text {
+            x: parent.width - self.width - 10px;
+            height: 100%;
+            text: root.detail;
+            font-size: 11px;
+            color: Theme.dim;
+            vertical-alignment: center;
+        }
+        touch := TouchArea { clicked => { root.clicked(); } }
+    }
+}
+
+// Content below a header that collapses it. The content stays instantiated
+// at full width and is clipped, so that wrapped text is never measured
+// against a width of nothing.
+export component Section {
+    in property <string> title;
+    in property <string> detail;
+    in-out property <bool> open: true;
+    callback toggled();
+    VerticalLayout {
+        SectionHeader {
+            title: root.title;
+            detail: root.detail;
+            open: root.open;
+            clicked => {
+                root.open = !root.open;
+                root.toggled();
+            }
+        }
+        Rectangle {
+            height: root.open ? body.preferred-height : 0px;
+            visible: root.open;
+            clip: true;
+            body := VerticalLayout {
+                y: 0px;
+                width: 100%;
+                height: self.preferred-height;
+                padding-top: 6px;
+                padding-bottom: 8px;
+                spacing: 6px;
+                @children
+            }
+        }
+    }
+}
+
+// Drag to resize the tool window beside it.
+export component Splitter {
+    callback dragged(length);
+    callback released();
+    width: 5px;
+    Rectangle {
+        background: touch.has-hover || touch.pressed ? Theme.accent : transparent;
+        touch := TouchArea {
+            mouse-cursor: MouseCursor.ew-resize;
+            moved => {
+                if (self.pressed) {
+                    root.dragged(self.mouse-x - self.pressed-x);
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.up) {
+                    root.released();
+                }
+            }
+        }
+    }
+}

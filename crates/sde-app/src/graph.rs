@@ -346,34 +346,13 @@ pub struct MultiPlotData {
     // The padded `(min, max)` value range every series was scaled against
     // (i.e. `min_val`/`min_val + val_span` from [`value_scale`]) — the
     // same range the y-flip in this function's plotting math uses, so a
-    // gridline built from these two numbers via [`gridline_values`] lines
+    // gridline built from these two numbers via [`crate::axis::value_ticks`] lines
     // up with where the traces actually render, not the raw unpadded data
     // range.
     pub min_val: f64,
     pub max_val: f64,
-}
-
-/// Evenly spaced gridline positions across `[min, max]`, as
-/// `(y_fraction, value)` pairs: `y_fraction` runs `0.0` (at `max`) to
-/// `1.0` (at `max`'s opposite end, `min`), top-to-bottom, matching the
-/// y-flip every plot in this module already applies (`view_height - (v -
-/// min_val) / val_span * view_height` — a larger value plots at a smaller
-/// y). `count` gridlines are returned, evenly spaced inclusive of both
-/// ends; `count == 0` returns an empty `Vec`, and `count == 1` returns a
-/// single gridline at `max`. Degenerate `min == max` still returns
-/// `count` gridlines, all at that same value.
-#[must_use]
-pub fn gridline_values(min: f64, max: f64, count: usize) -> Vec<(f64, f64)> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let denom = count.saturating_sub(1).max(1) as f64;
-    (0..count)
-        .map(|i| {
-            let t = i as f64 / denom;
-            (t, max - t * (max - min))
-        })
-        .collect()
+    /// Every plotted value is a whole number, as for the gear.
+    pub whole: bool,
 }
 
 /// The shared time-axis span for a set of `(start_ms, end_ms)` lap
@@ -392,7 +371,7 @@ pub fn shared_duration(ranges: &[(f64, f64)]) -> f64 {
 /// A timeline zoom window is never allowed to shrink below this fraction
 /// of the full (unzoomed) range — avoids a degenerate/inverted or
 /// division-by-near-zero window from runaway wheel-zooming.
-pub const MIN_ZOOM_WIDTH: f64 = 0.01;
+pub const MIN_ZOOM_WIDTH: f64 = 0.002;
 
 /// One mouse-wheel notch, in the scroll-delta units Slint reports. The
 /// platform convention every desktop toolkit follows; a trackpad reports
@@ -585,6 +564,30 @@ fn clamp_window(start: f64, end: f64) -> (f64, f64) {
     (start.max(0.0), end.min(1.0))
 }
 
+/// The zoom window between two places in the full range, in either order,
+/// widened around its middle if it is below [`MIN_ZOOM_WIDTH`].
+#[must_use]
+pub fn zoom_between(a: f64, b: f64) -> (f64, f64) {
+    let half = ((a - b).abs() / 2.0).max(MIN_ZOOM_WIDTH / 2.0);
+    let middle = f64::midpoint(a, b);
+    clamp_window(middle - half, middle + half)
+}
+
+/// Whether the car only moves forward along `distance` in `start..=end`, so
+/// that it can serve as the x-axis. A lap counter that starts again, or a
+/// recovery that puts the car back, would draw the graphs over themselves.
+#[must_use]
+pub fn only_moves_forward(distance: &Channel, (start, end): (f64, f64)) -> bool {
+    let samples = distance.timecodes.iter().zip(&distance.values);
+    let inside = samples.filter(|(t, _)| (start..=end).contains(*t));
+    let values: Vec<f64> = inside.map(|(_, v)| *v).collect();
+    let (Some(first), Some(last)) = (values.first(), values.last()) else {
+        return false;
+    };
+    let back: f64 = values.windows(2).map(|w| (w[0] - w[1]).max(0.0)).sum();
+    last > first && back <= (last - first) * 0.001
+}
+
 /// Narrow a set of `(start_ms, end_ms)` ranges (see [`shared_duration`])
 /// to a `zoom` sub-window (fractions of the full shared duration, as
 /// produced by [`zoom_scroll`]; `None` means fully zoomed out). Returns
@@ -684,6 +687,8 @@ pub fn build_lap_comparison_plot(
             (lo.min(v), hi.max(v))
         });
     let (min_val, val_span) = value_scale(raw_min, raw_max);
+    let mut values = per_range_samples.iter().flatten();
+    let whole = values.all(|(_, v)| v.fract() == 0.0);
 
     let series = per_range_samples
         .into_iter()
@@ -709,6 +714,7 @@ pub fn build_lap_comparison_plot(
         view_height,
         min_val,
         max_val: min_val + val_span,
+        whole,
     })
 }
 
@@ -1384,32 +1390,6 @@ mod tests {
     }
 
     #[test]
-    fn gridline_values_normal_case_is_evenly_spaced_top_to_bottom() {
-        assert_eq!(
-            gridline_values(0.0, 30.0, 4),
-            vec![
-                (0.0, 30.0),
-                (1.0 / 3.0, 20.0),
-                (2.0 / 3.0, 10.0),
-                (1.0, 0.0)
-            ]
-        );
-    }
-
-    #[test]
-    fn gridline_values_empty_for_zero_count() {
-        assert_eq!(gridline_values(0.0, 30.0, 0), Vec::new());
-    }
-
-    #[test]
-    fn gridline_values_degenerate_range_repeats_the_same_value() {
-        assert_eq!(
-            gridline_values(5.0, 5.0, 3),
-            vec![(0.0, 5.0), (0.5, 5.0), (1.0, 5.0)]
-        );
-    }
-
-    #[test]
     fn is_full_zoom_detects_the_unzoomed_window() {
         assert!(is_full_zoom((0.0, 1.0)));
         assert!(!is_full_zoom((0.1, 1.0)));
@@ -1577,6 +1557,25 @@ mod tests {
             assert_eq!(gesture.feed(-0.3, 0.3), (0.0, 0.0));
         }
         assert_eq!(gesture.axis(), None);
+    }
+
+    #[test]
+    fn zoom_between_takes_either_order_and_keeps_a_minimum() {
+        assert_eq!(zoom_between(0.75, 0.25), (0.25, 0.75));
+        let (from, to) = zoom_between(1.0, 1.0);
+        assert!((to - from - MIN_ZOOM_WIDTH).abs() < 1e-9 && to <= 1.0);
+    }
+
+    #[test]
+    fn a_distance_that_starts_again_is_no_axis() {
+        let mut distance = distance_channel();
+        distance.timecodes = vec![0.0, 1.0, 2.0, 3.0];
+        distance.values = vec![0.0, 500.0, 0.0, 600.0];
+        assert!(!only_moves_forward(&distance, (0.0, 3.0)));
+        assert!(only_moves_forward(&distance, (2.0, 3.0)));
+        assert!(!only_moves_forward(&distance, (5.0, 6.0)));
+        distance.values = vec![0.0; 4];
+        assert!(!only_moves_forward(&distance, (0.0, 3.0)));
     }
 
     #[test]

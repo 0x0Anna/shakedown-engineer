@@ -22,7 +22,10 @@ Working in the app:
 - **GUI** — worksheets of channel docks (drag a dock by its header to reorder
   it, or Ctrl+drag to merge it into another as an overlay group), channel
   search, lap selection and
-  comparison, math channels, timeline zoom/pan, and a time-or-distance x-axis.
+  comparison, math channels, timeline zoom/pan, and a distance-or-time x-axis.
+  Hover to read values on every chart, click to move the playhead, drag to zoom
+  and double-click to zoom out. Channels are listed by topic, and the start
+  screen offers the recordings opened last.
   Panels, their sections and single docks collapse and expand, and the layout
   is remembered.
 - **Playback** — play a recording like a replay: the charts' cursor, the stage

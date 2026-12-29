@@ -1,4 +1,6 @@
 import { Button, VerticalBox, HorizontalBox, LineEdit, ComboBox, ListView, ScrollView, CheckBox, Palette, TextEdit, Spinner } from "std-widgets.slint";
+import { Theme, SeriesData, LegendEntry, TickData, ChannelRowData, ShapeData, CarDrawingData, AxleData, MapMarkerData, DockData, SetupRowData, FindingData, MetricRowData, ChatEntryData, RecommendationData, MetricGroupData, CarDrawing, ToggleChip, Chevron, IconButton, RailButton, ToolHeader, SectionHeader, Section, Splitter } from "common.slint";
+import { DockPanel, PositionAxis } from "dock.slint";
 
 // The window, laid out like an IDE: a rail of buttons at each side opens and
 // collapses the tool windows (channels; map and car, analysis, setup, assistant) around
@@ -7,756 +9,6 @@ import { Button, VerticalBox, HorizontalBox, LineEdit, ComboBox, ListView, Scrol
 // header. Which are open is pure UI state, held here and saved by Rust.
 //
 // Declarative markup only: data and logic live in Rust (src/).
-
-global Theme {
-    out property <color> window: #15171c;
-    out property <color> panel: #1b1e24;
-    out property <color> header: #232730;
-    out property <color> control: #2a2f3a;
-    out property <color> hover: #353b48;
-    out property <color> line: #3a3f4b;
-    out property <color> accent: #4ea1ff;
-    out property <color> text: #e4e7ee;
-    out property <color> dim: #969cab;
-    out property <color> warning: #e6a44a;
-}
-
-export struct SeriesData {
-    commands: string,
-    color: color,
-    // Channel name this trace belongs to, but only set (non-"") when a
-    // dock overlays more than one channel — otherwise the dock header
-    // already names the (single) channel and the top `legend` property
-    // already names laps when comparing, so this would be redundant.
-    label: string,
-}
-
-export struct LegendEntry {
-    label: string,
-    color: color,
-}
-
-// One horizontal gridline on a single-channel dock's y-axis: `y` is a
-// 0.0 (top) .. 1.0 (bottom) fraction of the dock's plotted height (see
-// `graph::gridline_values`), `label` its already-formatted value text.
-export struct GridlineData {
-    y: float,
-    label: string,
-}
-
-// One outline of the car view (see `sde_viz::draw`), already coloured.
-export struct ShapeData {
-    commands: string,
-    fill: color,
-    stroke: color,
-}
-
-export struct CarDrawingData {
-    view-width: float,
-    view-height: float,
-    shapes: [ShapeData],
-}
-
-// One axle from behind, with a caption.
-export struct AxleData {
-    drawing: CarDrawingData,
-    text: string,
-}
-
-// A car on the stage map, as an outline in map pixels.
-export struct MapMarkerData {
-    commands: string,
-    color: color,
-}
-
-export struct DockData {
-    channel-name: string,
-    channel-units: string,
-    // One series per (channel, lap) combination in the dock: normally
-    // just one channel x one lap/"All"; more when comparing laps and/or
-    // overlaying multiple channels in one dock (see
-    // `graph::build_lap_comparison_plot`).
-    series: [SeriesData],
-    // One entry per distinct channel plotted in this dock, in the same
-    // color a channel's traces use — only populated when the dock
-    // overlays more than one channel (see `series`' `label`, which this
-    // parallels but without a duplicate row per compared lap). Backs the
-    // per-channel legend's remove control below.
-    channel-legend: [LegendEntry],
-    view-width: float,
-    view-height: float,
-    has-data: bool,
-    status-text: string,
-    // Y-axis scale labels; only populated for single-channel docks (an
-    // overlay dock has no single shared scale — see `replot` in
-    // main.rs). Empty for a no-data dock too.
-    gridlines: [GridlineData],
-    // The dock header's "value at rest" readout: the plotted channel(s)'
-    // value at the end of the active range(s), already formatted.
-    // Overridden live by the drag-cursor readout (`cursor-value`) while
-    // dragging.
-    latest-value-text: string,
-}
-
-// One line in the setup panel: either a group header or a value/diff row.
-// Flat rather than nested because that's what a `ListView` consumes — see
-// `setup_view::SetupRow`.
-export struct SetupRowData {
-    is-group: bool,
-    // The value goes below the label because both don't fit on one line.
-    is-two-line: bool,
-    label: string,
-    value: string,
-    // Percentage change on a diff row; empty otherwise.
-    detail: string,
-    // Group headers only: whether the group's rows are shown.
-    open: bool,
-}
-
-export struct FindingData {
-    severity: string,
-    color: color,
-    title: string,
-    // The numbers it rests on and the threshold, one per line.
-    evidence: string,
-    suggestion: string,
-}
-
-// One value, or one per wheel.
-export struct MetricRowData {
-    label: string,
-    cells: [string],
-}
-
-export struct ChatEntryData {
-    from-driver: bool,
-    text: string,
-}
-
-// One thing the assistant recommends, checked against the open setup.
-export struct RecommendationData {
-    title: string,
-    reason: string,
-    trade-off: string,
-    changes: string, // old and new values, one per line
-    note: string, // what to watch out for, or why it cannot be used
-    usable: bool,
-    ticked: bool,
-    applied: bool,
-}
-
-export struct MetricGroupData {
-    name: string,
-    open: bool,
-    has-wheels: bool,
-    rows: [MetricRowData],
-}
-
-// One channel's graph row: header (name/units, cursor readout, remove
-// button) plus the graph itself (traces, shared cursor line, and the
-// scroll-wheel zoom/pan hookup). Factored out of `AppWindow` so the
-// two worksheet layout modes below (fit/stacked) can
-// each place the same dock content without repeating the markup.
-component CarDrawing {
-    in property <CarDrawingData> drawing;
-
-    for shape in root.drawing.shapes: Path {
-        width: 100%;
-        height: 100%;
-        commands: shape.commands;
-        fill: shape.fill;
-        stroke: shape.stroke;
-        stroke-width: 1.5px;
-        viewbox-width: root.drawing.view-width;
-        viewbox-height: root.drawing.view-height;
-        fit: contain;
-    }
-}
-
-component ToggleChip {
-    in property <string> text;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback clicked();
-    min-width: 28px;
-    height: 24px;
-    accessible-role: button;
-    accessible-label: root.text;
-    accessible-action-default => { root.clicked(); }
-
-    Rectangle {
-        background: root.active ? Theme.accent : touch.has-hover ? Theme.hover : Theme.control;
-        opacity: root.enabled ? 1.0 : 0.5;
-        border-radius: 3px;
-        Text {
-            text: root.text;
-            color: root.active ? #0d1016 : Theme.text;
-            font-size: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            width: 100%;
-            height: 100%;
-        }
-        touch := TouchArea {
-            enabled: root.enabled;
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
-// A line drawing on a 24 x 24 grid.
-component Icon {
-    in property <string> commands;
-    in property <color> color: Theme.dim;
-    in property <bool> filled;
-    in property <length> size: 16px;
-    width: root.size;
-    height: root.size;
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: root.commands;
-        stroke: root.color;
-        stroke-width: 1.6px;
-        fill: root.filled ? root.color : transparent;
-    }
-}
-
-component Chevron inherits Icon {
-    in property <bool> open;
-    size: 12px;
-    commands: root.open ? "M 5 9 L 12 16 L 19 9" : "M 9 5 L 16 12 L 9 19";
-}
-
-component IconButton {
-    in property <string> label; // for screen readers
-    in property <string> commands;
-    in property <bool> filled;
-    in property <bool> active;
-    in property <bool> enabled: true;
-    callback clicked();
-    width: 26px;
-    height: 24px;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
-    Rectangle {
-        border-radius: 3px;
-        opacity: root.enabled ? 1.0 : 0.4;
-        background: root.active ? Theme.accent : touch.has-hover ? Theme.hover : transparent;
-        Icon {
-            commands: root.commands;
-            filled: root.filled;
-            size: 14px;
-            color: root.active ? #0d1016 : Theme.text;
-        }
-        touch := TouchArea {
-            enabled: root.enabled;
-            clicked => { root.clicked(); }
-        }
-    }
-}
-
-// Opens and collapses one tool window.
-component RailButton {
-    in property <string> text;
-    in property <string> commands;
-    in property <bool> active;
-    callback clicked();
-    height: 50px;
-    accessible-role: button;
-    accessible-label: root.text + " panel";
-    accessible-checkable: true;
-    accessible-checked: root.active;
-    accessible-action-default => { root.clicked(); }
-    Rectangle {
-        background: root.active ? Theme.control : touch.has-hover ? Theme.header : transparent;
-        Rectangle {
-            x: 0px;
-            width: 2px;
-            background: root.active ? Theme.accent : transparent;
-        }
-        Icon {
-            y: 8px;
-            size: 20px;
-            commands: root.commands;
-            color: root.active ? Theme.text : Theme.dim;
-        }
-        Text {
-            y: 32px;
-            width: 100%;
-            horizontal-alignment: center;
-            text: root.text;
-            font-size: 10px;
-            color: root.active ? Theme.text : Theme.dim;
-        }
-        touch := TouchArea { clicked => { root.clicked(); } }
-    }
-}
-
-// Title bar of a tool window. The button collapses it to its rail.
-component ToolHeader {
-    in property <string> title;
-    callback hide();
-    height: 28px;
-    Rectangle {
-        background: Theme.header;
-        HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 2px;
-            padding-top: 2px;
-            padding-bottom: 2px;
-            Text {
-                text: root.title;
-                font-size: 12px;
-                font-weight: 600;
-                color: Theme.text;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-                overflow: elide;
-            }
-            IconButton {
-                label: "Collapse " + root.title;
-                commands: "M 5 12 L 19 12";
-                clicked => { root.hide(); }
-            }
-        }
-    }
-}
-
-component SectionHeader {
-    in property <string> title;
-    in property <bool> open;
-    // Shown at the right, such as a count.
-    in property <string> detail;
-    callback clicked();
-    height: 24px;
-    accessible-role: button;
-    accessible-label: root.title;
-    accessible-expandable: true;
-    accessible-expanded: root.open;
-    accessible-action-default => { root.clicked(); }
-    Rectangle {
-        background: touch.has-hover ? Theme.hover : Theme.header;
-        Chevron {
-            x: 6px;
-            open: root.open;
-        }
-        Text {
-            x: 24px;
-            width: parent.width - 24px - detail-text.width - 16px;
-            height: 100%;
-            text: root.title;
-            font-size: 11px;
-            font-weight: 600;
-            color: Theme.dim;
-            vertical-alignment: center;
-            overflow: elide;
-        }
-        detail-text := Text {
-            x: parent.width - self.width - 10px;
-            height: 100%;
-            text: root.detail;
-            font-size: 11px;
-            color: Theme.dim;
-            vertical-alignment: center;
-        }
-        touch := TouchArea { clicked => { root.clicked(); } }
-    }
-}
-
-// Content below a header that collapses it. The content stays instantiated
-// at full width and is clipped, so that wrapped text is never measured
-// against a width of nothing.
-component Section {
-    in property <string> title;
-    in property <string> detail;
-    in-out property <bool> open: true;
-    callback toggled();
-    VerticalLayout {
-        SectionHeader {
-            title: root.title;
-            detail: root.detail;
-            open: root.open;
-            clicked => {
-                root.open = !root.open;
-                root.toggled();
-            }
-        }
-        Rectangle {
-            height: root.open ? body.preferred-height : 0px;
-            visible: root.open;
-            clip: true;
-            body := VerticalLayout {
-                y: 0px;
-                width: 100%;
-                height: self.preferred-height;
-                padding-top: 6px;
-                padding-bottom: 8px;
-                spacing: 6px;
-                @children
-            }
-        }
-    }
-}
-
-// Drag to resize the tool window beside it.
-component Splitter {
-    callback dragged(length);
-    callback released();
-    width: 5px;
-    Rectangle {
-        background: touch.has-hover || touch.pressed ? Theme.accent : transparent;
-        touch := TouchArea {
-            mouse-cursor: MouseCursor.ew-resize;
-            moved => {
-                if (self.pressed) {
-                    root.dragged(self.mouse-x - self.pressed-x);
-                }
-            }
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.up) {
-                    root.released();
-                }
-            }
-        }
-    }
-}
-
-component DockPanel {
-    in property <DockData> dock;
-    in property <bool> cursor-visible;
-    in property <float> cursor-fraction;
-    in property <string> cursor-value;
-    // This dock is the one currently being dragged by its header.
-    in property <bool> dragging;
-    // A drag (of some *other* dock) is currently hovering this one, so it
-    // is what a release right now would act on.
-    in property <bool> drop-highlight;
-    // Whether that release would merge into this dock (Ctrl held) rather
-    // than move the dragged dock into this position.
-    in property <bool> drop-merges;
-    // Down to the header, which still shows the value.
-    in property <bool> collapsed;
-
-    callback collapse-toggled();
-    callback removed();
-    // A channel's remove control in the per-channel legend was clicked
-    // (see below) — carries that channel's name, since the legend is the
-    // only place a merged dock's individual channels are addressable from
-    // the UI (the header's drag handle moves/merges the whole dock).
-    callback channel-removed(string);
-    callback cursor-moved(float); // fraction 0..1 across the graph width
-    callback zoom-scrolled(float, float, float); // delta-x, delta-y, cursor fraction
-
-    // Header-drag lifecycle. `drag-moved` reports the offset from where
-    // the drag started, from which Rust works out which dock is being
-    // hovered — see `graph::drag_drop_target` — and whether Ctrl is held,
-    // which picks between reordering and merging.
-    callback drag-started();
-    callback drag-moved(float, bool); // dy, ctrl held
-    callback drag-ended();
-
-    // Whether Ctrl was held as of the last pointer event of this drag.
-    // Sampled from `pointer-event` (which carries live modifiers) rather
-    // than from `moved` (which carries none), and read back in `moved`,
-    // which Slint always fires immediately after the matching
-    // `PointerEventKind.move`.
-    private property <bool> ctrl-held;
-
-    VerticalLayout {
-        padding: 0px;
-        // Reserves room on the right, on every row (header, legend, and
-        // the graph itself), for the "Stacked" layout mode's `ListView`
-        // scrollbar (see below), which overlays the viewport's right edge
-        // rather than reserving its own space — without this, content
-        // flush against the panel's right edge (the cursor-value text,
-        // and the plotted trace/close-button overlay) gets clipped/
-        // hidden behind the scrollbar thumb whenever the worksheet has
-        // enough docks to scroll.
-        padding-right: 16px;
-        spacing: 2px;
-
-        HorizontalBox {
-            padding: 0px;
-            spacing: 4px;
-            height: 24px;
-            IconButton {
-                label: (root.collapsed ? "Expand " : "Collapse ") + root.dock.channel-name;
-                commands: root.collapsed ? "M 9 5 L 16 12 L 9 19" : "M 5 9 L 12 16 L 19 9";
-                clicked => { root.collapse-toggled(); }
-            }
-            // The dock's name doubles as its drag handle: drag it onto
-            // another dock to move it into that position, or hold Ctrl to
-            // merge the two into one overlay group instead (matching the
-            // sidebar, where Ctrl+click already means "overlay"). Done
-            // with a plain TouchArea rather than Slint's DragArea/
-            // DropArea, whose payload type is only reachable through
-            // `slint::private_unstable_api`.
-            TouchArea {
-                horizontal-stretch: 1;
-                min-height: 20px;
-                mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
-
-                Text {
-                    x: 0;
-                    y: 0;
-                    width: 100%;
-                    height: 100%;
-                    vertical-alignment: center;
-                    text: root.dock.channel-units == ""
-                        ? root.dock.channel-name
-                        : root.dock.channel-name + " (" + root.dock.channel-units + ")";
-                    font-size: 13px;
-                    color: root.dragging ? #4ea1ff : gray;
-                    overflow: elide;
-                }
-
-                pointer-event(event) => {
-                    root.ctrl-held = event.modifiers.control;
-                    if (event.kind == PointerEventKind.down) {
-                        root.drag-started();
-                    }
-                    // `up` and `cancel` both end the drag; Rust decides
-                    // what actually happens from whichever target and
-                    // modifier the last `drag-moved` reported, and a
-                    // cancelled drag never moved far enough to have one.
-                    if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
-                        root.drag-ended();
-                    }
-                }
-                moved => {
-                    if (self.pressed) {
-                        root.drag-moved(
-                            (self.mouse-y - self.pressed-y) / 1px,
-                            root.ctrl-held);
-                    }
-                }
-            }
-            Text {
-                // Kept out of `DockData` so dragging the cursor only has
-                // to update this one small string, not rebuild every
-                // dock's path commands. The minimum width covers usual values,
-                // so the row doesn't reflow with every digit, and leaves
-                // room for the name in a narrow dock.
-                text: root.cursor-visible ? root.cursor-value : root.dock.latest-value-text;
-                font-size: 13px;
-                color: gray;
-                min-width: 72px;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            IconButton {
-                label: "Remove " + root.dock.channel-name;
-                commands: "M 6 6 L 18 18 M 18 6 L 6 18";
-                clicked => { root.removed(); }
-            }
-        }
-
-        // Per-channel color key, shown only for an overlay dock (more
-        // than one channel plotted together) — a plain single-channel
-        // dock's header already names its one channel, and lap
-        // comparison already has its own top-level legend. One row per
-        // *channel* (`channel-legend`, deduplicated in Rust), not one per
-        // trace — a dock overlaying channels while also comparing laps
-        // would otherwise repeat the same channel's swatch once per lap.
-        //
-        // Merging (Ctrl-drag a dock's header onto another, above) has no
-        // gesture of its own to undo — this remove control is that
-        // undo, one channel at a time, rather than only being able to
-        // remove the whole dock via its header's "x".
-        if !root.collapsed && root.dock.channel-legend.length > 0: HorizontalLayout {
-            spacing: 10px;
-            // Each entry is a plain `Rectangle`, not a nested
-            // `HorizontalLayout` — Slint's flex-style distribution among
-            // *that* layout's own swatch/label/remove-button children kept
-            // stretching the label to eat the row's leftover width no
-            // matter what stretch factors were set here or on the outer
-            // row, stranding the remove button far past its label. Sizing
-            // this wrapper explicitly from `lbl`'s own measured width and
-            // positioning every child by absolute `x` sidesteps that
-            // distribution entirely — nothing here is ever asked to grow.
-            for entry in root.dock.channel-legend: Rectangle {
-                width: 12px + lbl.preferred-width + 4px + 12px;
-                height: 12px;
-                Rectangle {
-                    x: 0px;
-                    y: 2px;
-                    width: 8px;
-                    height: 8px;
-                    background: entry.color;
-                }
-                lbl := Text {
-                    x: 12px;
-                    y: 0px;
-                    text: entry.label;
-                    font-size: 10px;
-                    color: gray;
-                }
-                channel-remove-area := TouchArea {
-                    x: 12px + lbl.preferred-width + 4px;
-                    y: 0px;
-                    width: 12px;
-                    height: 12px;
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => { root.channel-removed(entry.label); }
-                    Text {
-                        text: "×";
-                        font-size: 11px;
-                        color: channel-remove-area.has-hover ? white : #ffffff60;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        width: 100%;
-                        height: 100%;
-                    }
-                }
-            }
-        }
-
-        // Keeps the header where it is, and shows a drop onto it.
-        if root.collapsed: Rectangle {
-            vertical-stretch: 1;
-            background: root.drop-highlight ? (root.drop-merges ? #4ea1ff : #e6a44a) : #3a3f4b;
-        }
-        if !root.collapsed: Rectangle {
-            // Two visually distinct drops at the same drag geometry: a
-            // merge (Ctrl) tints the whole dock blue, since its contents
-            // are about to absorb the dragged one; a reorder only outlines
-            // it in amber, since nothing about its contents changes — it
-            // is just the position being landed on.
-            background: root.drop-highlight && root.drop-merges ? #23303f : #1b1e24;
-            border-width: root.drop-highlight ? 2px : 1px;
-            border-color: root.drop-highlight
-                ? (root.drop-merges ? #4ea1ff : #e6a44a)
-                : #3a3f4b;
-            // The dock being dragged fades so the highlighted drop target
-            // reads as the thing about to receive it.
-            opacity: root.dragging ? 0.55 : 1.0;
-            vertical-stretch: 1;
-            clip: true;
-
-            if !root.dock.has-data: Text {
-                text: root.dock.status-text;
-                font-size: 12px;
-                color: gray;
-            }
-
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 100%;
-                height: 100%;
-
-                TouchArea {
-                    width: 100%;
-                    height: 100%;
-
-                    moved => {
-                        if (self.pressed && self.width > 0px) {
-                            root.cursor-moved(max(0.0, min(1.0, self.mouse-x / self.width)));
-                        }
-                    }
-                    pointer-event(event) => {
-                        if (event.kind == PointerEventKind.down && self.width > 0px) {
-                            root.cursor-moved(max(0.0, min(1.0, self.mouse-x / self.width)));
-                        }
-                    }
-                    scroll-event(event) => {
-                        // Plain, unmodified scroll is rejected rather than
-                        // accepted, so it falls through to the "Stacked"
-                        // layout's `ListView` and scrolls the worksheet like
-                        // any normal page — without this, whichever dock
-                        // happened to be under the cursor mid-scroll would
-                        // zoom instead of the list moving, since every dock's
-                        // graph otherwise unconditionally accepted every
-                        // scroll event that crossed it. Ctrl+scroll is the
-                        // deliberate "I mean to zoom this chart" signal,
-                        // matching the same modifier-gated pattern other
-                        // tools (Figma, Google Maps, ...) use for scroll-to-
-                        // zoom over scrollable content.
-                        //
-                        // Shift/Alt alone (no Ctrl) still pan, unchanged from
-                        // before this gating was added: holding one of them
-                        // is already a deliberate gesture on its own — it's
-                        // only *plain* scroll that's ambiguous with "just
-                        // scrolling the page" — so requiring Ctrl on top of
-                        // Shift/Alt too would only relearn a shortcut that
-                        // was never actually accident-prone.
-                        if (!event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
-                            reject
-                        } else {
-                            // A plain mouse wheel only ever reports `delta-y`
-                            // (vertical), which `graph::zoom_scroll` reads as
-                            // zoom — there's no way to pan a zoomed-in window
-                            // without a trackpad's native `delta-x`. Holding
-                            // Shift or Alt redirects that same vertical wheel
-                            // motion into `delta-x` instead, the conventional
-                            // "modifier turns vertical scroll into
-                            // horizontal" gesture most apps already use.
-                            root.zoom-scrolled(
-                                event.delta-x / 1px + ((event.modifiers.shift || event.modifiers.alt) ? event.delta-y / 1px : 0),
-                                (event.modifiers.shift || event.modifiers.alt) ? 0 : event.delta-y / 1px,
-                                max(0.0, min(1.0, self.mouse-x / self.width)));
-                            accept
-                        }
-                    }
-                }
-
-                for g in root.dock.gridlines: Rectangle {
-                    x: 0px;
-                    y: g.y * parent.height;
-                    width: 100%;
-                    height: 1px;
-                    background: #3a3f4b;
-
-                    Text {
-                        x: 4px;
-                        // Labels sit just below their line, except the
-                        // bottom-most one (which would otherwise run off the
-                        // dock's lower edge), which sits just above instead.
-                        y: g.y < 0.9 ? 2px : -self.height - 2px;
-                        text: g.label;
-                        font-size: 9px;
-                        color: gray;
-                    }
-                }
-
-                for s in root.dock.series: Path {
-                    x: 0px;
-                    y: 0px;
-                    width: 100%;
-                    height: 100%;
-                    commands: s.commands;
-                    stroke: s.color;
-                    stroke-width: 1.5px;
-                    viewbox-width: root.dock.view-width;
-                    viewbox-height: root.dock.view-height;
-                    // Path defaults to `fit: contain`, which preserves the
-                    // viewbox's aspect ratio and letterboxes — since the
-                    // viewbox is always a 1000x1000 square (see
-                    // `VIEW_WIDTH`/`VIEW_HEIGHT` in main.rs) but docks are
-                    // wide rectangles, that left large blank margins on
-                    // either side of the trace. `fill` stretches x/y
-                    // independently to the element's actual size instead,
-                    // which is what a time/value plot needs.
-                    fit: fill;
-                }
-
-                if root.cursor-visible: Rectangle {
-                    x: clamp(root.cursor-fraction * parent.width - 1px, 0px, parent.width - 2px);
-                    y: 0px;
-                    width: 2px;
-                    height: 100%;
-                    background: #ff5a5a;
-                }
-            }
-
-        }
-    }
-}
 
 export component AppWindow inherits Window {
     title: root.window-title;
@@ -768,16 +20,34 @@ export component AppWindow inherits Window {
 
     // -- state provided by Rust --
     in property <string> window-title: "sde-app — No file loaded";
-    in property <string> status-text: "Open a .ld, .ibt, .tsv or .csv telemetry log to begin. AC Rally setups (.sav) and RBR setups (.lsp) open from the Setup panel.";
+    in property <string> status-text: "MoTeC .ld, iRacing .ibt, shtep .tsv or AC Rally .csv. Setups from RBR (.lsp) and AC Rally (.sav) open without a recording.";
     in property <bool> cursor-visible: false;
     in property <float> cursor-fraction: 0; // 0..1 across the plotted x range
     in property <[string]> cursor-values: []; // aligned with `docks`
-    in property <[string]> channel-names: []; // filtered by channel-filter-text
-    in property <[bool]> channel-active: []; // aligned with channel-names: on a dock already
-    in property <[bool]> channel-overlay-pending: []; // aligned with channel-names: queued (Ctrl+click) for a new overlay dock
+    in property <[TickData]> position-ticks: []; // of the x-axis all docks share
+    // The dock the mouse is over, or -1. Its line and values show on all.
+    property <int> hover-dock: -1;
+    property <bool> hovering: root.hover-dock >= 0;
+    in-out property <float> hover-fraction: 0;
+    in property <[string]> hover-values: []; // aligned with `docks`
+    in property <string> hover-text: ""; // the time or distance there
+    function hover(dock: int, fraction: float) {
+        root.hover-dock = dock;
+        root.hover-fraction = fraction;
+        root.hover-moved(fraction);
+    }
+    // Only for the dock that was left: the next one may have reported first.
+    function end-hover(dock: int) {
+        if (root.hover-dock == dock) { root.hover-dock = -1; }
+    }
+    in property <bool> run-loaded: false;
+    in property <[string]> recent-names: []; // recordings opened last, newest first
+    in property <[string]> recent-folders: []; // aligned with recent-names
+    in property <[ChannelRowData]> channel-rows: []; // by topic, filtered by channel-filter-text
+    in property <int> channel-count: 0; // after filtering, closed topics included
     in property <[string]> overlay-pending-names: []; // the queue itself, for display
     in property <string> channel-filter-text: "";
-    // Whether `channel-names` includes channels with no real data (see
+    // Whether `channel-rows` includes channels with no real data (see
     // `graph::channel_has_data`) — off by default so the list isn't
     // dominated by columns the loaded file's sim never populated.
     in-out property <bool> show-empty-channels: false;
@@ -915,7 +185,7 @@ export component AppWindow inherits Window {
 
     // Which tool window: 0 channels, 1 map and car, 2 analysis, 3 setup,
     // 4 assistant.
-    pure function panel-visible(panel: int) -> bool {
+    pure function panel-open(panel: int) -> bool {
         panel == 0 ? root.channels-panel-visible
             : panel == 1 ? root.car-panel-visible
             : panel == 2 ? root.analysis-panel-visible
@@ -928,29 +198,60 @@ export component AppWindow inherits Window {
         if (panel == 3) { root.setup-panel-visible = open; }
         if (panel == 4) { root.assistant-panel-visible = open; }
     }
-    pure function room-for-charts() -> length {
-        root.width - 112px
-            - (root.channels-panel-visible ? root.channels-width : 0px)
-            - (root.car-panel-visible ? 352px : 0px)
-            - (root.analysis-panel-visible ? root.analysis-width : 0px)
-            - (root.setup-panel-visible ? root.setup-width : 0px)
-            - (root.assistant-panel-visible ? root.assistant-width : 0px)
+    // Panels about a recording stay away until there is one.
+    pure function panel-usable(panel: int) -> bool {
+        root.run-loaded || panel >= 3
     }
-    // Panels on the right stand side by side while there is room for them
-    // and the charts; otherwise the one just opened takes the place of the
-    // others.
+    pure function wanted-width(panel: int) -> length {
+        !root.panel-open(panel) || !root.panel-usable(panel) ? 0px
+            : panel == 0 ? root.channels-width
+            : panel == 1 ? 352px
+            : panel == 2 ? root.analysis-width
+            : panel == 3 ? root.setup-width : root.assistant-width
+    }
+    // Panels on the right stand side by side while that leaves the charts
+    // enough room. Otherwise only the one opened last shows; the others come
+    // back when it is closed or the window is widened. In a narrow window
+    // that goes for the channels too.
+    //
+    // Set by a function, not a binding: the panels' widths decide the least
+    // width of the window, so a binding to the window's would be a loop.
+    property <bool> crowded: true;
+    property <bool> narrow: false;
+    property <bool> channels-in-front: false;
+    property <length> panels-width: root.wanted-width(0) + root.wanted-width(1)
+        + root.wanted-width(2) + root.wanted-width(3) + root.wanted-width(4);
+    property <length> window-width: root.width;
+    changed panels-width => { root.check-room(); }
+    changed window-width => { root.check-room(); }
+    function check-room() {
+        root.crowded = root.window-width - 112px - root.panels-width < 480px;
+        root.narrow = root.window-width - 112px - root.wanted-width(0) - root.wanted-width(root.front-panel) < 300px;
+    }
+    property <int> last-opened: 1;
+    property <int> front-panel: root.wanted-width(root.last-opened) > 0px ? root.last-opened
+        : root.wanted-width(1) > 0px ? 1
+        : root.wanted-width(2) > 0px ? 2
+        : root.wanted-width(3) > 0px ? 3 : 4;
+    pure function panel-shown(panel: int) -> bool {
+        root.panel-open(panel) && root.panel-usable(panel)
+            && (panel == 0 || !root.crowded || panel == root.front-panel)
+            && (!root.narrow || (panel == 0) == root.channels-in-front
+                // The other side has nothing to show.
+                || root.wanted-width(panel == 0 ? root.front-panel : 0) == 0px)
+    }
     public function open-panel(panel: int) {
         root.set-panel(panel, true);
-        if (panel > 0 && root.room-for-charts() < 300px) {
-            if (panel != 1) { root.car-panel-visible = false; }
-            if (panel != 2) { root.analysis-panel-visible = false; }
-            if (panel != 3) { root.setup-panel-visible = false; }
-            if (panel != 4) { root.assistant-panel-visible = false; }
-        }
+        if (panel > 0) { root.last-opened = panel; }
+        root.channels-in-front = panel == 0;
+        root.check-room();
         root.layout-changed();
     }
     function toggle-panel(panel: int) {
-        if (root.panel-visible(panel)) {
+        if (!root.panel-usable(panel)) {
+            return;
+        }
+        if (root.panel-shown(panel)) {
             root.set-panel(panel, false);
             root.layout-changed();
         } else {
@@ -972,6 +273,10 @@ export component AppWindow inherits Window {
     callback set-install-root();
     callback open-replay-info();
     callback cursor-moved(float); // fraction 0..1 across the graph width
+    callback hover-moved(float); // likewise
+    callback range-selected(float, float); // likewise, to zoom to
+    callback open-recent(int); // index into `recent-names`
+    callback channel-topic-toggled(string);
     callback map-clicked(float, float); // map pixels
     callback map-zoomed(float); // factor, or 0 for the whole route
     callback channel-filter-changed(string);
@@ -1026,16 +331,51 @@ export component AppWindow inherits Window {
                 padding: 6px;
                 spacing: 8px;
                 Button {
-                    text: "Open file...";
+                    text: "Open recording...";
                     clicked => { root.open-file(); }
                 }
-                Button {
-                    text: "RBR install root...";
-                    clicked => { root.set-install-root(); }
-                }
-                Button {
-                    text: "Open replay info...";
-                    clicked => { root.open-replay-info(); }
+                // Set once, or found by themselves, so out of the way.
+                Rectangle {
+                    width: rbr-button.preferred-width;
+                    rbr-button := Button {
+                        text: "RBR files...";
+                        clicked => { rbr-menu.show(); }
+                    }
+                    rbr-menu := PopupWindow {
+                        y: parent.height + 4px;
+                        width: 340px;
+                        Rectangle {
+                            background: Theme.header;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            border-radius: 4px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Button {
+                                    text: "Choose the RBR folder...";
+                                    clicked => { root.set-install-root(); }
+                                }
+                                Text {
+                                    text: root.install-status-text != "" ? root.install-status-text : "Finds the setup and replay of a run by itself.";
+                                    font-size: 11px;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                                Button {
+                                    text: "Choose a replay's details (.ini)...";
+                                    enabled: root.run-loaded;
+                                    clicked => { root.open-replay-info(); }
+                                }
+                                Text {
+                                    text: "Only if the wrong replay, or none, was found.";
+                                    font-size: 11px;
+                                    color: Theme.dim;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
                 }
                 // The title bar names the file; this only takes up the room.
                 Rectangle { horizontal-stretch: 1; }
@@ -1066,7 +406,7 @@ export component AppWindow inherits Window {
                         text: root.compare-status-text;
                         vertical-alignment: center;
                         font-size: 12px;
-                        color: #4ea1ff;
+                        color: Theme.accent;
                     }
                     Button {
                         text: "Clear";
@@ -1091,14 +431,14 @@ export component AppWindow inherits Window {
                             width: 22px;
                             height: 22px;
                             background: (i < root.compare-lap-active.length && root.compare-lap-active[i])
-                                ? #4ea1ff : #2a2f3a;
+                                ? Theme.accent : Theme.control;
                             border-radius: 3px;
                             TouchArea {
                                 clicked => { root.compare-lap-toggled(i); }
                             }
                             Text {
                                 text: lbl;
-                                font-size: 10px;
+                                font-size: 11px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                                 width: 100%;
@@ -1125,7 +465,8 @@ export component AppWindow inherits Window {
                         RailButton {
                             text: "Channels";
                             commands: "M 2 12 L 7 12 L 10 4 L 14 20 L 17 12 L 22 12";
-                            active: root.channels-panel-visible;
+                            enabled: root.run-loaded;
+                            active: root.panel-shown(0);
                             clicked => { root.toggle-panel(0); }
                         }
                     }
@@ -1139,8 +480,8 @@ export component AppWindow inherits Window {
                 // wrapped text from being measured against 0px, which made
                 // the window's minimum height near-unbounded.
                 Rectangle {
-                    width: root.channels-panel-visible ? root.channels-width : 0px;
-                    visible: root.channels-panel-visible;
+                    width: root.panel-shown(0) ? root.channels-width : 0px;
+                    visible: root.panel-shown(0);
                     clip: true;
                     background: Theme.panel;
                     VerticalLayout {
@@ -1152,7 +493,7 @@ export component AppWindow inherits Window {
                         }
                         SectionHeader {
                             title: "In this recording";
-                            detail: root.channel-names.length;
+                            detail: root.channel-count;
                             open: root.channel-list-open;
                             clicked => {
                                 root.channel-list-open = !root.channel-list-open;
@@ -1170,8 +511,8 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: "Click to plot; Ctrl+click to queue an overlay";
-                                font-size: 10px;
-                                color: gray;
+                                font-size: 11px;
+                                color: Theme.dim;
                                 wrap: word-wrap;
                             }
                             CheckBox {
@@ -1184,30 +525,46 @@ export component AppWindow inherits Window {
                             }
                             ListView {
                                 vertical-stretch: 1;
-                                for name[i] in root.channel-names: Rectangle {
-                                    height: 26px;
-                                    background: (i < root.channel-overlay-pending.length && root.channel-overlay-pending[i])
-                                        ? #4a3420
-                                        : (i < root.channel-active.length && root.channel-active[i])
-                                            ? #2a3040 : transparent;
-                                    TouchArea {
+                                for row in root.channel-rows: Rectangle {
+                                    height: 24px;
+                                    background: row.pending ? #4a3420 : row.active ? #2a3a52 : line.has-hover ? Theme.control : transparent;
+                                    accessible-role: button;
+                                    accessible-label: row.name;
+                                    line := TouchArea {
                                         pointer-event(event) => {
-                                            if (event.kind == PointerEventKind.down) {
-                                                if (event.modifiers.control) {
-                                                    root.channel-overlay-toggled(name);
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                                if (row.is-topic) {
+                                                    root.channel-topic-toggled(row.name);
+                                                } else if (event.modifiers.control) {
+                                                    root.channel-overlay-toggled(row.name);
                                                 } else {
-                                                    root.dock-selected(name);
+                                                    root.dock-selected(row.name);
                                                 }
                                             }
                                         }
                                     }
+                                    if row.is-topic: Chevron {
+                                        x: 2px;
+                                        open: row.open;
+                                    }
                                     Text {
-                                        x: 4px;
-                                        text: name;
-                                        vertical-alignment: center;
+                                        x: 18px;
+                                        width: parent.width - 18px - (row.is-topic ? 40px : 10px);
                                         height: 100%;
+                                        text: row.name;
                                         font-size: 12px;
+                                        font-weight: row.is-topic ? 600 : 400;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
                                         overflow: elide;
+                                    }
+                                    if row.is-topic: Text {
+                                        x: parent.width - self.width - 12px;
+                                        height: 100%;
+                                        text: row.count;
+                                        font-size: 11px;
+                                        color: Theme.dim;
+                                        vertical-alignment: center;
                                     }
                                 }
                             }
@@ -1217,7 +574,7 @@ export component AppWindow inherits Window {
                                 Text {
                                     text: "Overlay queue:";
                                     font-size: 11px;
-                                    color: gray;
+                                    color: Theme.dim;
                                 }
                                 for name in root.overlay-pending-names: Text {
                                     text: "  " + name;
@@ -1267,7 +624,7 @@ export component AppWindow inherits Window {
                             if root.math-channel-error != "": Text {
                                 text: root.math-channel-error;
                                 font-size: 11px;
-                                color: #ff5a5a;
+                                color: Theme.playhead;
                                 wrap: word-wrap;
                             }
                             for name[i] in root.math-channel-names: HorizontalLayout {
@@ -1289,7 +646,7 @@ export component AppWindow inherits Window {
                         if !root.channel-list-open: Rectangle { vertical-stretch: 1; }
                     }
                 }
-                if root.channels-panel-visible: Splitter {
+                if root.panel-shown(0): Splitter {
                     dragged(by) => { root.channels-width = clamp(root.channels-width + by, 170px, 420px); }
                     released => { root.layout-changed(); }
                 }
@@ -1299,7 +656,7 @@ export component AppWindow inherits Window {
                     spacing: 6px;
                     horizontal-stretch: 1;
 
-                    HorizontalLayout {
+                    if root.run-loaded: HorizontalLayout {
                         spacing: 8px;
                         // Fixed, so that the zoom readout coming and going
                         // does not move the charts.
@@ -1322,19 +679,19 @@ export component AppWindow inherits Window {
                         // Greyed out without distance data, which says why
                         // the axis stays on time.
                         ToggleChip {
-                            width: root.axis-mode-label == "Time" ? 84px : 140px;
+                            width: root.axis-mode-label == "Time" ? 84px : root.axis-mode-label == "Distance" ? 104px : 180px;
                             text: "Axis: " + root.axis-mode-label;
                             enabled: root.axis-distance-available;
                             active: root.axis-mode-label != "Time";
                             clicked => { root.axis-mode-toggled(); }
                         }
-                        // Ctrl+scroll over any dock zooms around the pointer, and
+                        // Dragging or Ctrl+scroll over any dock zooms around the pointer, and
                         // Ctrl+shift+scroll or a sideways swipe pans. Plain scroll is
                         // left to the worksheet; see the graph `TouchArea`.
                         Text {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            text: root.zoom-range-text == "" ? "Ctrl+scroll a chart to zoom" : "Zoom: " + root.zoom-range-text;
+                            text: root.zoom-range-text == "" ? "Drag to zoom, Shift+drag to scrub" : "Zoom: " + root.zoom-range-text;
                             vertical-alignment: center;
                             horizontal-alignment: right;
                             font-size: 12px;
@@ -1361,13 +718,91 @@ export component AppWindow inherits Window {
                             Text {
                                 text: entry.label;
                                 font-size: 12px;
-                                color: gray;
+                                color: Theme.dim;
+                            }
+                        }
+                    }
+                    if !root.run-loaded: Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        VerticalLayout {
+                            x: max(12px, (parent.width - self.width) / 2);
+                            y: max(12px, (parent.height - self.height) / 3);
+                            width: min(parent.width - 24px, 520px);
+                            height: self.preferred-height;
+                            spacing: 12px;
+                            Text {
+                                text: "Open a recording";
+                                font-size: 22px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.status-text;
+                                font-size: 13px;
+                                color: Theme.dim;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 8px;
+                                Button {
+                                    text: "Open recording...";
+                                    primary: true;
+                                    clicked => { root.open-file(); }
+                                }
+                                Button {
+                                    text: "Open a setup...";
+                                    clicked => {
+                                        root.open-panel(3);
+                                        root.open-setup();
+                                    }
+                                }
+                            }
+                            if root.recent-names.length > 0: Text {
+                                text: "Recent";
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            if root.recent-names.length > 0: VerticalLayout {
+                                spacing: 2px;
+                                for name[i] in root.recent-names: Rectangle {
+                                    height: 40px;
+                                    border-radius: 4px;
+                                    background: recent.has-hover ? Theme.hover : Theme.panel;
+                                    accessible-role: button;
+                                    accessible-label: "Open " + name;
+                                    accessible-action-default => { root.open-recent(i); }
+                                    recent := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-recent(i); }
+                                    }
+                                    Text {
+                                        x: 10px;
+                                        y: 4px;
+                                        width: parent.width - 20px;
+                                        text: name;
+                                        font-size: 12px;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        x: 10px;
+                                        y: 21px;
+                                        width: parent.width - 20px;
+                                        text: i < root.recent-folders.length ? root.recent-folders[i] : "";
+                                        font-size: 11px;
+                                        color: Theme.dim;
+                                        overflow: elide;
+                                    }
+                                }
                             }
                         }
                     }
                     // In a Rectangle, so that a long text in a narrow column does
                     // not make the window taller.
-                    if root.docks.length == 0: Rectangle {
+                    if root.run-loaded && root.docks.length == 0: Rectangle {
                         min-width: 120px;
                         vertical-stretch: 1;
                         clip: true;
@@ -1378,7 +813,7 @@ export component AppWindow inherits Window {
                             height: 100%;
                             text: root.status-text;
                             font-size: 13px;
-                            color: gray;
+                            color: Theme.dim;
                             wrap: word-wrap;
                             overflow: elide;
                         }
@@ -1401,6 +836,14 @@ export component AppWindow inherits Window {
                                 collapse-toggled => { root.dock-collapse-toggled(i); }
                                 removed => { root.dock-removed(i); }
                                 channel-removed(name) => { root.channel-removed-from-dock(i, name); }
+                                position-ticks: root.position-ticks;
+                                hovering: root.hovering;
+                                hover-fraction: root.hover-fraction;
+                                hover-value: i < root.hover-values.length ? root.hover-values[i] : "";
+                                hovered(f) => { root.hover(i, f); }
+                                hover-ended => { root.end-hover(i); }
+                                range-selected(from, to) => { root.range-selected(from, to); }
+                                zoom-reset => { root.zoom-reset(); }
                                 cursor-moved(f) => { root.cursor-moved(f); }
                                 zoom-scrolled(dx, dy, f) => { root.zoom-scrolled(dx, dy, f); }
                                 drag-started => { root.dock-drag-started(i); }
@@ -1441,6 +884,14 @@ export component AppWindow inherits Window {
                                     collapse-toggled => { root.dock-collapse-toggled(i); }
                                     removed => { root.dock-removed(i); }
                                     channel-removed(name) => { root.channel-removed-from-dock(i, name); }
+                                    position-ticks: root.position-ticks;
+                                    hovering: root.hovering;
+                                    hover-fraction: root.hover-fraction;
+                                    hover-value: i < root.hover-values.length ? root.hover-values[i] : "";
+                                    hovered(f) => { root.hover(i, f); }
+                                    hover-ended => { root.end-hover(i); }
+                                    range-selected(from, to) => { root.range-selected(from, to); }
+                                    zoom-reset => { root.zoom-reset(); }
                                     cursor-moved(f) => { root.cursor-moved(f); }
                                     zoom-scrolled(dx, dy, f) => { root.zoom-scrolled(dx, dy, f); }
                                     drag-started => { root.dock-drag-started(i); }
@@ -1450,12 +901,18 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
+                    if root.docks.length > 0: PositionAxis {
+                        ticks: root.position-ticks;
+                        hovering: root.hovering;
+                        hover-fraction: root.hover-fraction;
+                        hover-text: root.hover-text;
+                    }
                 }
 
                 // Stage map and car view.
                 Rectangle {
-                    width: root.car-panel-visible ? 352px : 0px;
-                    visible: root.car-panel-visible;
+                    width: root.panel-shown(1) ? 352px : 0px;
+                    visible: root.panel-shown(1);
                     clip: true;
                     background: Theme.panel;
                     VerticalLayout {
@@ -1537,7 +994,7 @@ export component AppWindow inherits Window {
                                             width: 230px;
                                             text: root.map-status-text;
                                             font-size: 11px;
-                                            color: gray;
+                                            color: Theme.dim;
                                             wrap: word-wrap;
                                         }
                                         HorizontalLayout {
@@ -1551,7 +1008,7 @@ export component AppWindow inherits Window {
                                                 { label: "-", factor: 0.5 },
                                                 { label: "Fit", factor: 0.0 },
                                             ]: Rectangle {
-                                                background: #2a2f3a;
+                                                background: Theme.control;
                                                 border-radius: 3px;
                                                 Text {
                                                     text: step.label;
@@ -1618,7 +1075,7 @@ export component AppWindow inherits Window {
                                                 y: 108px;
                                                 width: 100%;
                                                 text: axle.text;
-                                                font-size: 10px;
+                                                font-size: 11px;
                                                 horizontal-alignment: center;
                                             }
                                         }
@@ -1664,8 +1121,8 @@ export component AppWindow inherits Window {
                                                     x: parent.width - self.width - 5px;
                                                     y: 3px;
                                                     text: root.scope-scale-text;
-                                                    font-size: 10px;
-                                                    color: gray;
+                                                    font-size: 11px;
+                                                    color: Theme.dim;
                                                 }
                                             }
                                             Text {
@@ -1683,8 +1140,8 @@ export component AppWindow inherits Window {
                                                 width: 126px;
                                                 height: 76px;
                                                 text: root.scope-note-text;
-                                                font-size: 10px;
-                                                color: gray;
+                                                font-size: 11px;
+                                                color: Theme.dim;
                                                 wrap: word-wrap;
                                                 vertical-alignment: bottom;
                                             }
@@ -1693,8 +1150,8 @@ export component AppWindow inherits Window {
                                 }
                                 Text {
                                     text: root.car-note-text;
-                                    font-size: 10px;
-                                    color: gray;
+                                    font-size: 11px;
+                                    color: Theme.dim;
                                     wrap: word-wrap;
                                 }
                             }
@@ -1703,13 +1160,13 @@ export component AppWindow inherits Window {
                 }
 
                 // Analysis: the engineer report on what the graphs show.
-                if root.analysis-panel-visible: Splitter {
+                if root.panel-shown(2): Splitter {
                     dragged(by) => { root.analysis-width = clamp(root.analysis-width - by, 300px, 640px); }
                     released => { root.layout-changed(); }
                 }
                 Rectangle {
-                    width: root.analysis-panel-visible ? root.analysis-width : 0px;
-                    visible: root.analysis-panel-visible;
+                    width: root.panel-shown(2) ? root.analysis-width : 0px;
+                    visible: root.panel-shown(2);
                     clip: true;
                     background: Theme.panel;
                     VerticalLayout {
@@ -1773,7 +1230,7 @@ export component AppWindow inherits Window {
                                             spacing: 3px;
                                             Text {
                                                 text: finding.severity;
-                                                font-size: 10px;
+                                                font-size: 11px;
                                                 color: finding.color;
                                             }
                                             Text {
@@ -1810,7 +1267,7 @@ export component AppWindow inherits Window {
                                         for wheel in ["FL", "FR", "RL", "RR"]: Text {
                                             width: 42px;
                                             text: wheel;
-                                            font-size: 10px;
+                                            font-size: 11px;
                                             color: Theme.dim;
                                             horizontal-alignment: right;
                                         }
@@ -1841,8 +1298,8 @@ export component AppWindow inherits Window {
                                 }
                                 Text {
                                     text: root.analysis-note-text;
-                                    font-size: 10px;
-                                    color: gray;
+                                    font-size: 11px;
+                                    color: Theme.dim;
                                     wrap: word-wrap;
                                 }
                             }
@@ -1853,13 +1310,13 @@ export component AppWindow inherits Window {
                 // Setup panel: the loaded run's sheet, or — once a second
                 // setup is picked to compare against — only the values that
                 // differ between them.
-                if root.setup-panel-visible: Splitter {
+                if root.panel-shown(3): Splitter {
                     dragged(by) => { root.setup-width = clamp(root.setup-width - by, 300px, 560px); }
                     released => { root.layout-changed(); }
                 }
                 Rectangle {
-                    width: root.setup-panel-visible ? root.setup-width : 0px;
-                    visible: root.setup-panel-visible;
+                    width: root.panel-shown(3) ? root.setup-width : 0px;
+                    visible: root.panel-shown(3);
                     clip: true;
                     background: Theme.panel;
                     VerticalLayout {
@@ -1876,14 +1333,14 @@ export component AppWindow inherits Window {
                             if root.setup-panel-subtitle != "": Text {
                                 text: root.setup-panel-subtitle;
                                 font-size: 11px;
-                                color: gray;
+                                color: Theme.dim;
                                 wrap: word-wrap;
                             }
 
                             if root.setup-warning != "": Text {
                                 text: root.setup-warning;
                                 font-size: 11px;
-                                color: #e6a44a;
+                                color: Theme.warning;
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
@@ -1937,7 +1394,7 @@ export component AppWindow inherits Window {
                                         height: 15px;
                                         text: row.value;
                                         font-size: 11px;
-                                        color: root.setup-comparing ? #ffb060 : gray;
+                                        color: root.setup-comparing ? #ffb060 : Theme.dim;
                                         horizontal-alignment: right;
                                         overflow: elide;
                                     }
@@ -1952,7 +1409,7 @@ export component AppWindow inherits Window {
                                             text: row.label;
                                             font-size: row.is-group ? 12px : 11px;
                                             font-weight: row.is-group ? 600 : 400;
-                                            color: row.is-group ? #4ea1ff : white;
+                                            color: row.is-group ? Theme.accent : white;
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
                                             overflow: elide;
@@ -1960,15 +1417,15 @@ export component AppWindow inherits Window {
                                         if !row.is-group && !row.is-two-line: Text {
                                             text: row.value;
                                             font-size: 11px;
-                                            color: root.setup-comparing ? #ffb060 : gray;
+                                            color: root.setup-comparing ? #ffb060 : Theme.dim;
                                             vertical-alignment: center;
                                             horizontal-alignment: right;
                                             overflow: elide;
                                         }
                                         if row.detail != "": Text {
                                             text: row.detail;
-                                            font-size: 10px;
-                                            color: gray;
+                                            font-size: 11px;
+                                            color: Theme.dim;
                                             vertical-alignment: center;
                                             horizontal-alignment: right;
                                             width: 52px;
@@ -1985,13 +1442,13 @@ export component AppWindow inherits Window {
 
                 // Assistant: a talk with Claude about the run and the setup,
                 // and what it recommends, to save into the setup file.
-                if root.assistant-panel-visible: Splitter {
+                if root.panel-shown(4): Splitter {
                     dragged(by) => { root.assistant-width = clamp(root.assistant-width - by, 320px, 640px); }
                     released => { root.layout-changed(); }
                 }
                 Rectangle {
-                    width: root.assistant-panel-visible ? root.assistant-width : 0px;
-                    visible: root.assistant-panel-visible;
+                    width: root.panel-shown(4) ? root.assistant-width : 0px;
+                    visible: root.panel-shown(4);
                     clip: true;
                     background: Theme.panel;
                     VerticalLayout {
@@ -2292,25 +1749,27 @@ export component AppWindow inherits Window {
                         RailButton {
                             text: "Map";
                             commands: "M 4 20 L 8 10 L 15 14 L 20 4 M 17 5 L 20 4 L 21 7";
-                            active: root.car-panel-visible;
+                            enabled: root.run-loaded;
+                            active: root.panel-shown(1);
                             clicked => { root.toggle-panel(1); }
                         }
                         RailButton {
                             text: "Analysis";
                             commands: "M 5 20 L 5 12 M 12 20 L 12 4 M 19 20 L 19 9";
-                            active: root.analysis-panel-visible;
+                            enabled: root.run-loaded;
+                            active: root.panel-shown(2);
                             clicked => { root.toggle-panel(2); }
                         }
                         RailButton {
                             text: "Setup";
                             commands: "M 3 7 L 21 7 M 3 17 L 21 17 M 9 4 L 9 10 M 15 14 L 15 20";
-                            active: root.setup-panel-visible;
+                            active: root.panel-shown(3);
                             clicked => { root.toggle-panel(3); }
                         }
                         RailButton {
                             text: "Assistant";
                             commands: "M 4 5 L 20 5 L 20 16 L 12 16 L 7 20 L 7 16 L 4 16 Z M 8 9 L 16 9 M 8 12 L 13 12";
-                            active: root.assistant-panel-visible;
+                            active: root.panel-shown(4);
                             clicked => { root.toggle-panel(4); }
                         }
                     }
@@ -2406,7 +1865,7 @@ export component AppWindow inherits Window {
                             width: 12px;
                             height: 12px;
                             border-radius: 6px;
-                            background: #ff5a5a;
+                            background: Theme.playhead;
                         }
                         TouchArea {
                             enabled: root.playback-available;

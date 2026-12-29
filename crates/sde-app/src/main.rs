@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use sde_app::{graph, replay_check, setup_view};
+use sde_app::{axis, channel_list, graph, replay_check, setup_view};
 
 mod analysis_panel;
 mod assistant_panel;
@@ -44,6 +44,8 @@ struct PlottedChannel {
     timecodes: Vec<f64>,
     values: Vec<f64>,
     interpolate: bool,
+    /// For reading its values out.
+    decimals: usize,
 }
 
 /// A small fixed palette cycled through for a dock's overlaid traces
@@ -119,6 +121,8 @@ struct AppState {
     saves_path: Option<std::path::PathBuf>,
     all_channel_names: Vec<String>,
     filter_text: String,
+    /// Topics of the channel list that show their channels, by title.
+    open_topics: HashSet<String>,
     /// Whether the channel sidebar list includes channels
     /// `graph::channel_has_data` considers empty (a format capability the
     /// exporting sim never populated — e.g. `CarPosX_raw` on a title with
@@ -175,8 +179,8 @@ struct AppState {
     /// `scroll_gesture` rather than inside it so the gesture logic itself
     /// stays pure and unit-testable, with no clock in it.
     scroll_last_event: Option<std::time::Instant>,
-    /// Time (default) or distance x-axis — see `graph::AxisMode`. Reset to
-    /// `Time` on every file load; toggled independently of lap
+    /// Time or distance x-axis — see `graph::AxisMode`. Chosen on every file
+    /// load (see `default_axis_mode`); toggled independently of lap
     /// selection/zoom, both of which stay time-based regardless.
     axis_mode: graph::AxisMode,
     plotted: HashMap<String, PlottedChannel>,
@@ -215,9 +219,6 @@ const VIEW_HEIGHT: f64 = 1000.0;
 
 /// `dock-header-height` in `app.slint`.
 const COLLAPSED_DOCK_HEIGHT: f64 = 27.0;
-
-/// Number of y-axis gridlines drawn on a single-channel dock.
-const GRIDLINE_COUNT: usize = 4;
 
 /// Where the app keeps its settings and setup backups; see
 /// [`sde_app::config::default_dir`]. `None` if the environment doesn't say, in
@@ -400,7 +401,10 @@ fn toggle_in<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, name: T) {
 fn main() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     restore_layout(&window);
-    let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState::default()));
+    let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState {
+        open_topics: HashSet::from([channel_list::Topic::Driving.title().to_string()]),
+        ..AppState::default()
+    }));
 
     if let Some(root) = config_dir().and_then(|dir| sde_app::config::load_install_root(&dir)) {
         apply_install_root(&window, &state, root);
@@ -418,10 +422,10 @@ fn main() -> Result<(), slint::PlatformError> {
         if setup_view::is_setup_file(path) {
             open_setup_file(&window, &state, path);
         } else {
-            load_file(&window, &state, path);
-            refresh_replay_status(&window, &state);
+            open_recording(&window, &state, path);
         }
     }
+    refresh_recent(&window);
 
     {
         let window_weak = window.as_weak();
@@ -459,8 +463,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     return; // user cancelled
                 };
 
-                load_file(&window, &state, &path);
-                refresh_replay_status(&window, &state);
+                open_recording(&window, &state, &path);
             });
         });
     }
@@ -675,6 +678,38 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             state.borrow_mut().show_empty_channels = show;
             refresh_channel_list(&window, &state);
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_channel_topic_toggled(move |title| {
+            if let Some(window) = window_weak.upgrade() {
+                toggle_in(&mut state.borrow_mut().open_topics, title.to_string());
+                refresh_channel_list(&window, &state);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_open_recent(move |index| {
+            // The list may have changed on disk, so it is read again; the
+            // window still shows the one that was clicked.
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let shown = usize::try_from(index).ok().and_then(|i| {
+                use slint::Model as _;
+                let folder = window.get_recent_folders().row_data(i)?;
+                let name = window.get_recent_names().row_data(i)?;
+                Some(Path::new(folder.as_str()).join(name.as_str()))
+            });
+            if let Some(path) = shown {
+                open_recording(&window, &state, &path);
+            }
         });
     }
 
@@ -972,6 +1007,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
+            let share = player::share_at(&state.borrow(), f64::from(fraction));
             {
                 let mut state_mut = state.borrow_mut();
                 let (delta_x, delta_y) = (f64::from(delta_x), f64::from(delta_y));
@@ -1000,7 +1036,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
 
                 let current = state_mut.zoom.unwrap_or((0.0, 1.0));
-                let updated = graph::zoom_scroll(current, delta_x, delta_y, f64::from(fraction));
+                // The window is a share of the time, also on a distance axis.
+                let pointer = share.map_or(0.5, |s| (s - current.0) / (current.1 - current.0));
+                let updated = graph::zoom_scroll(current, delta_x, delta_y, pointer);
                 state_mut.zoom = (!graph::is_full_zoom(updated)).then_some(updated);
             }
             replot(&window, &state);
@@ -1036,6 +1074,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
             }
             refresh_axis_ui(&window, &state);
+            refresh_zoom_ui(&window, &state);
             replot(&window, &state);
         });
     }
@@ -1254,13 +1293,15 @@ fn latest_value_text_for_group(
         .map(|name| {
             let units = session.channels.get(name).map(|c| c.units.as_str());
             let values = session.channels.get(name).map_or_else(String::new, |c| {
+                let decimals = axis::readout_decimals(&c.values);
                 ranges
                     .iter()
                     .filter_map(|&(_, end)| {
                         graph::value_at_raw(&c.timecodes, &c.values, c.interpolate, end).map(|v| {
+                            let v = axis::number(v, decimals);
                             match units {
-                                Some(u) if !u.is_empty() => format!("{v:.3} {u}"),
-                                _ => format!("{v:.3}"),
+                                Some(u) if !u.is_empty() => format!("{v} {u}"),
+                                _ => v,
                             }
                         })
                     })
@@ -1291,7 +1332,7 @@ fn cursor_text_for_group(state: &AppState, group: &[String], abs_times: &[f64]) 
                     .iter()
                     .filter_map(|&abs_t| {
                         graph::value_at_raw(&c.timecodes, &c.values, c.interpolate, abs_t)
-                            .map(|v| format!("{v:.3}"))
+                            .map(|v| axis::number(v, c.decimals))
                     })
                     .collect::<Vec<_>>()
                     .join(" | ")
@@ -1450,17 +1491,25 @@ fn refresh_channel_list(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             .collect()
     };
     let filtered = graph::filter_channel_names(&visible_names, &state.filter_text);
-    let active: Vec<bool> = filtered
-        .iter()
-        .map(|n| state.dock_channels.iter().any(|g| g.contains(n)))
-        .collect();
-    let pending: Vec<bool> = filtered
-        .iter()
-        .map(|n| state.overlay_pending.contains(n))
-        .collect();
-    window.set_channel_names(to_model(filtered));
-    window.set_channel_active(to_bool_model(active));
-    window.set_channel_overlay_pending(to_bool_model(pending));
+    let searching = !state.filter_text.is_empty();
+    let rows = channel_list::rows(&filtered, &state.open_topics, searching);
+    let rows = rows.into_iter().map(|row| match row {
+        channel_list::Row::Topic { title, count, open } => ChannelRowData {
+            is_topic: true,
+            name: title.into(),
+            count: i32::try_from(count).unwrap_or(i32::MAX),
+            open,
+            ..ChannelRowData::default()
+        },
+        channel_list::Row::Channel(name) => ChannelRowData {
+            active: state.dock_channels.iter().any(|g| g.contains(&name)),
+            pending: state.overlay_pending.contains(&name),
+            name: name.into(),
+            ..ChannelRowData::default()
+        },
+    });
+    window.set_channel_rows(slint::ModelRc::new(rows.collect::<slint::VecModel<_>>()));
+    window.set_channel_count(i32::try_from(filtered.len()).unwrap_or(i32::MAX));
     window.set_overlay_pending_names(to_model(state.overlay_pending.clone()));
 }
 
@@ -1504,7 +1553,7 @@ fn refresh_compare_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// Push the current zoom window's human-readable range (e.g. `"12.0s -
-/// 48.0s of 120.7s"`) into the window, or clear it when fully zoomed out
+/// 48.0s of 120.7s"`, or in distance on that axis) into the window, or clear it when fully zoomed out
 /// (see `app.slint`'s `zoom-range-text`, which hides the zoom readout/
 /// reset button whenever this is empty). Called whenever the zoom
 /// window, lap selection, or comparison set changes.
@@ -1524,6 +1573,10 @@ fn refresh_zoom_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         return;
     }
 
+    if let Some(text) = player::axis_window(&state).and_then(|axis| axis.distance_text()) {
+        window.set_zoom_range_text(text.into());
+        return;
+    }
     let full_span_s = graph::shared_duration(&ranges) / 1000.0;
     let start_s = zoom.0 * full_span_s;
     let end_s = zoom.1 * full_span_s;
@@ -1856,6 +1909,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
                 let setup = state_mut.setup.take();
                 let setup_compare = state_mut.setup_compare.take();
                 let saved_setups = std::mem::take(&mut state_mut.saved_setups);
+                let open_topics = std::mem::take(&mut state_mut.open_topics);
                 *state_mut = AppState {
                     install_paths,
                     replay_info,
@@ -1863,13 +1917,14 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
                     setup,
                     setup_compare,
                     saved_setups,
+                    open_topics,
                     ..AppState::default()
                 };
             }
             window.set_docks(to_dock_model(vec![]));
-            window.set_channel_names(to_model(vec![]));
-            window.set_channel_active(to_bool_model(vec![]));
-            window.set_channel_overlay_pending(to_bool_model(vec![]));
+            window.set_run_loaded(false);
+            window.set_channel_rows(slint::ModelRc::default());
+            window.set_channel_count(0);
             window.set_overlay_pending_names(to_model(vec![]));
             window.set_lap_labels(to_model(vec![]));
             window.set_compare_lap_labels(to_model(vec![]));
@@ -1925,6 +1980,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     let lap_labels = graph::lap_labels(&session);
     let compare_lap_labels: Vec<String> = (1..=session.laps.len()).map(|n| n.to_string()).collect();
     let default_dock_channels = graph::default_dock_channels(&session);
+    let axis_mode = default_axis_mode(&session);
 
     // Best-effort auto-pair with the replay `.ini` describing this same
     // run (see `sde_rbr::find_matching_replay_ini` — matched by
@@ -1964,7 +2020,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
         // then repopulated here if auto-pairing found a match.
         state.replay_auto_match_gap = auto_replay.as_ref().map(|(_, gap)| *gap);
         state.replay_info = auto_replay.map(|(info, _)| info);
-        state.axis_mode = graph::AxisMode::Time;
+        state.axis_mode = axis_mode;
         state.session_generation += 1;
     }
 
@@ -1981,6 +2037,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     }
 
     window.set_window_title(format!("sde-app — {file_name}").into());
+    window.set_run_loaded(true);
     window
         .set_status_text("No channels added to the worksheet yet — click one on the left.".into());
     window.set_lap_labels(to_model(lap_labels));
@@ -1999,6 +2056,52 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     refresh_axis_ui(window, state);
     refresh_setup_panel(window, state);
     replot(window, state);
+}
+
+/// Load a recording the user picked, and remember it for the start screen.
+fn open_recording(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
+    load_file(window, state, path);
+    refresh_replay_status(window, state);
+    if state.borrow().session.is_some() {
+        if let (Some(dir), Ok(path)) = (config_dir(), std::path::absolute(path)) {
+            // Best effort, like the install root.
+            let _ = sde_app::config::add_recent(&dir, &path);
+        }
+    }
+    refresh_recent(window);
+}
+
+fn refresh_recent(window: &AppWindow) {
+    let recent = config_dir().map_or_else(Vec::new, |dir| sde_app::config::load_recent(&dir));
+    let part = |part: Option<&std::ffi::OsStr>| {
+        part.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
+    };
+    let names = recent.iter().map(|path| part(path.file_name()));
+    let folders = recent.iter().map(|p| part(p.parent().map(Path::as_os_str)));
+    window.set_recent_names(to_model(names.collect()));
+    window.set_recent_folders(to_model(folders.collect()));
+}
+
+/// Distance for a single run that has a usable one: that is what compares
+/// between runs. Time for sessions of laps, whose distance starts again.
+fn default_axis_mode(session: &sde_core::Session) -> graph::AxisMode {
+    let distance = session.key_channel_map.distance.as_deref();
+    let distance = distance.and_then(|name| session.channels.get(name));
+    let range = graph::session_time_range(session);
+    if session.laps.len() <= 1 && distance.is_some_and(|d| graph::only_moves_forward(d, range)) {
+        graph::AxisMode::Distance
+    } else {
+        graph::AxisMode::Time
+    }
+}
+
+fn to_tick_model(ticks: Vec<axis::Tick>) -> slint::ModelRc<TickData> {
+    #[allow(clippy::cast_possible_truncation)]
+    let ticks = ticks.into_iter().map(|tick| TickData {
+        at: tick.at as f32,
+        label: tick.label.into(),
+    });
+    slint::ModelRc::new(ticks.collect::<slint::VecModel<_>>())
 }
 
 /// Rebuild every dock's plot from `state`'s current session/worksheet
@@ -2043,6 +2146,9 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         .distance
         .as_deref()
         .and_then(|name| session.channels.get(name));
+
+    let position_ticks = player::axis_window(&state).map_or_else(Vec::new, |axis| axis.ticks());
+    window.set_position_ticks(to_tick_model(position_ticks));
 
     // `plotted` only depends on `session.channels` and `dock_channels`
     // (which channels are plotted), not on `ranges`/`time_span` (the
@@ -2090,7 +2196,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         // Only ever set for a single-channel dock (see below) — an
         // overlay dock has no single shared y-scale to draw gridlines
         // against.
-        let mut single_channel_range: Option<(f64, f64)> = None;
+        let mut single_channel_range: Option<(f64, f64, bool)> = None;
         // One color per (channel, lap-range) combination
         // generated, sequential in that order — for the common
         // single-channel case this is exactly the old per-lap
@@ -2112,6 +2218,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                         timecodes: channel.timecodes.clone(),
                         values: channel.values.clone(),
                         interpolate: channel.interpolate,
+                        decimals: axis::readout_decimals(&channel.values),
                     },
                 );
             }
@@ -2127,7 +2234,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             ) {
                 any_data = true;
                 if group.len() == 1 {
-                    single_channel_range = Some((plot.min_val, plot.max_val));
+                    single_channel_range = Some((plot.min_val, plot.max_val, plot.whole));
                 }
                 // Only label traces when the dock overlays more than one
                 // channel — with a single channel the dock header already
@@ -2176,17 +2283,8 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let latest_value_text = latest_value_text_for_group(session, group, &ranges);
 
         if any_data {
-            #[allow(clippy::cast_possible_truncation)]
-            let gridlines: Vec<GridlineData> = single_channel_range
-                .map(|(min_val, max_val)| {
-                    graph::gridline_values(min_val, max_val, GRIDLINE_COUNT)
-                        .into_iter()
-                        .map(|(y, v)| GridlineData {
-                            y: y as f32,
-                            label: format!("{v:.3}").into(),
-                        })
-                        .collect()
-                })
+            let gridlines = single_channel_range
+                .map(|(min_val, max_val, whole)| axis::value_ticks(min_val, max_val, whole))
                 .unwrap_or_default();
 
             docks.push(DockData {
@@ -2203,7 +2301,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_height: VIEW_HEIGHT as f32,
                 has_data: true,
                 status_text: String::new().into(),
-                gridlines: slint::ModelRc::new(slint::VecModel::from(gridlines)),
+                gridlines: to_tick_model(gridlines),
                 latest_value_text: latest_value_text.into(),
             });
         } else {
@@ -2217,7 +2315,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_height: VIEW_HEIGHT as f32,
                 has_data: false,
                 status_text: "No samples in this range.".into(),
-                gridlines: slint::ModelRc::new(slint::VecModel::from(Vec::<GridlineData>::new())),
+                gridlines: slint::ModelRc::default(),
                 latest_value_text: String::new().into(),
             });
         }

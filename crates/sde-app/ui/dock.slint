@@ -1,0 +1,441 @@
+import { Theme, DockData, TickData, IconButton } from "common.slint";
+
+// Where the plots are inside their column, so that the axis below lines up.
+export global Plot {
+    out property <length> left: 52px;
+    // Room for the scrollbar, which lies over the content.
+    out property <length> right: 16px;
+}
+
+// The time or distance under all docks.
+export component PositionAxis {
+    in property <[TickData]> ticks;
+    in property <bool> hovering;
+    in property <float> hover-fraction;
+    in property <string> hover-text;
+    height: 18px;
+    Rectangle {
+        x: Plot.left;
+        width: parent.width - Plot.left - Plot.right;
+        for tick in root.ticks: Text {
+            x: clamp(tick.at * parent.width - self.width / 2, 0px, max(0px, parent.width - self.width));
+            text: tick.label;
+            font-size: 11px;
+            color: Theme.dim;
+            vertical-alignment: center;
+            height: 100%;
+        }
+        if root.hovering: Rectangle {
+            x: clamp(root.hover-fraction * parent.width - self.width / 2, 0px, max(0px, parent.width - self.width));
+            width: here.preferred-width + 10px;
+            border-radius: 3px;
+            background: Theme.hover;
+            here := Text {
+                text: root.hover-text;
+                font-size: 11px;
+                color: Theme.text;
+            }
+        }
+    }
+}
+
+// One channel's graph row: header (name/units, cursor readout, remove
+// button) plus the graph itself (axis, traces, shared cursor line, and the
+// mouse: hover to read values, click to move the playhead, drag to zoom). Factored out of `AppWindow` so the
+// two worksheet layout modes below (fit/stacked) can
+// each place the same dock content without repeating the markup.
+export component DockPanel {
+    in property <DockData> dock;
+    in property <bool> cursor-visible;
+    in property <float> cursor-fraction;
+    in property <string> cursor-value;
+    in property <[TickData]> position-ticks;
+    // The mouse is over a dock, this one or another.
+    in property <bool> hovering;
+    in property <float> hover-fraction;
+    in property <string> hover-value;
+    // This dock is the one currently being dragged by its header.
+    in property <bool> dragging;
+    // A drag (of some *other* dock) is currently hovering this one, so it
+    // is what a release right now would act on.
+    in property <bool> drop-highlight;
+    // Whether that release would merge into this dock (Ctrl held) rather
+    // than move the dragged dock into this position.
+    in property <bool> drop-merges;
+    // Down to the header, which still shows the value.
+    in property <bool> collapsed;
+
+    callback collapse-toggled();
+    callback removed();
+    // A channel's remove control in the per-channel legend was clicked
+    // (see below) — carries that channel's name, since the legend is the
+    // only place a merged dock's individual channels are addressable from
+    // the UI (the header's drag handle moves/merges the whole dock).
+    callback channel-removed(string);
+    // Places are fractions 0..1 across the graph width.
+    callback cursor-moved(float);
+    callback hovered(float);
+    callback hover-ended();
+    callback range-selected(float, float); // in the order they were dragged
+    callback zoom-reset();
+    callback zoom-scrolled(float, float, float); // delta-x, delta-y, cursor fraction
+
+    // Header-drag lifecycle. `drag-moved` reports the offset from where
+    // the drag started, from which Rust works out which dock is being
+    // hovered — see `graph::drag_drop_target` — and whether Ctrl is held,
+    // which picks between reordering and merging.
+    callback drag-started();
+    callback drag-moved(float, bool); // dy, ctrl held
+    callback drag-ended();
+
+    // Whether Ctrl was held as of the last pointer event of this drag.
+    // Sampled from `pointer-event` (which carries live modifiers) rather
+    // than from `moved` (which carries none), and read back in `moved`,
+    // which Slint always fires immediately after the matching
+    // `PointerEventKind.move`.
+    private property <bool> ctrl-held;
+
+    VerticalLayout {
+        padding: 0px;
+        // Reserves room on the right, on every row (header, legend, and
+        // the graph itself), for the "Stacked" layout mode's `ListView`
+        // scrollbar (see below), which overlays the viewport's right edge
+        // rather than reserving its own space — without this, content
+        // flush against the panel's right edge (the cursor-value text,
+        // and the plotted trace/close-button overlay) gets clipped/
+        // hidden behind the scrollbar thumb whenever the worksheet has
+        // enough docks to scroll.
+        padding-right: Plot.right;
+        spacing: 2px;
+
+        HorizontalLayout {
+            padding: 0px;
+            spacing: 4px;
+            height: 24px;
+            IconButton {
+                label: (root.collapsed ? "Expand " : "Collapse ") + root.dock.channel-name;
+                commands: root.collapsed ? "M 9 5 L 16 12 L 9 19" : "M 5 9 L 12 16 L 19 9";
+                clicked => { root.collapse-toggled(); }
+            }
+            // The dock's name doubles as its drag handle: drag it onto
+            // another dock to move it into that position, or hold Ctrl to
+            // merge the two into one overlay group instead (matching the
+            // sidebar, where Ctrl+click already means "overlay"). Done
+            // with a plain TouchArea rather than Slint's DragArea/
+            // DropArea, whose payload type is only reachable through
+            // `slint::private_unstable_api`.
+            TouchArea {
+                horizontal-stretch: 1;
+                min-height: 20px;
+                mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+
+                Text {
+                    x: 0;
+                    y: 0;
+                    width: 100%;
+                    height: 100%;
+                    vertical-alignment: center;
+                    text: root.dock.channel-units == ""
+                        ? root.dock.channel-name
+                        : root.dock.channel-name + " (" + root.dock.channel-units + ")";
+                    font-size: 13px;
+                    color: root.dragging ? Theme.accent : Theme.text;
+                    overflow: elide;
+                }
+
+                pointer-event(event) => {
+                    root.ctrl-held = event.modifiers.control;
+                    if (event.kind == PointerEventKind.down) {
+                        root.drag-started();
+                    }
+                    // `up` and `cancel` both end the drag; Rust decides
+                    // what actually happens from whichever target and
+                    // modifier the last `drag-moved` reported, and a
+                    // cancelled drag never moved far enough to have one.
+                    if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                        root.drag-ended();
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.drag-moved(
+                            (self.mouse-y - self.pressed-y) / 1px,
+                            root.ctrl-held);
+                    }
+                }
+            }
+            Text {
+                // Kept out of `DockData` so dragging the cursor only has
+                // to update this one small string, not rebuild every
+                // dock's path commands. The minimum width covers usual values,
+                // so the row doesn't reflow with every digit, and leaves
+                // room for the name in a narrow dock.
+                text: root.hovering ? root.hover-value : root.cursor-visible ? root.cursor-value : root.dock.latest-value-text;
+                font-size: 13px;
+                color: Theme.dim;
+                min-width: 72px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            IconButton {
+                label: "Remove " + root.dock.channel-name;
+                commands: "M 6 6 L 18 18 M 18 6 L 6 18";
+                clicked => { root.removed(); }
+            }
+        }
+
+        // Per-channel color key, shown only for an overlay dock (more
+        // than one channel plotted together) — a plain single-channel
+        // dock's header already names its one channel, and lap
+        // comparison already has its own top-level legend. One row per
+        // *channel* (`channel-legend`, deduplicated in Rust), not one per
+        // trace — a dock overlaying channels while also comparing laps
+        // would otherwise repeat the same channel's swatch once per lap.
+        //
+        // Merging (Ctrl-drag a dock's header onto another, above) has no
+        // gesture of its own to undo — this remove control is that
+        // undo, one channel at a time, rather than only being able to
+        // remove the whole dock via its header's "x".
+        if !root.collapsed && root.dock.channel-legend.length > 0: HorizontalLayout {
+            spacing: 10px;
+            // Each entry is a plain `Rectangle`, not a nested
+            // `HorizontalLayout` — Slint's flex-style distribution among
+            // *that* layout's own swatch/label/remove-button children kept
+            // stretching the label to eat the row's leftover width no
+            // matter what stretch factors were set here or on the outer
+            // row, stranding the remove button far past its label. Sizing
+            // this wrapper explicitly from `lbl`'s own measured width and
+            // positioning every child by absolute `x` sidesteps that
+            // distribution entirely — nothing here is ever asked to grow.
+            for entry in root.dock.channel-legend: Rectangle {
+                width: 12px + lbl.preferred-width + 4px + 12px;
+                height: 12px;
+                Rectangle {
+                    x: 0px;
+                    y: 2px;
+                    width: 8px;
+                    height: 8px;
+                    background: entry.color;
+                }
+                lbl := Text {
+                    x: 12px;
+                    y: 0px;
+                    text: entry.label;
+                    font-size: 11px;
+                    color: Theme.dim;
+                }
+                channel-remove-area := TouchArea {
+                    x: 12px + lbl.preferred-width + 4px;
+                    y: 0px;
+                    width: 12px;
+                    height: 12px;
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.channel-removed(entry.label); }
+                    Text {
+                        text: "×";
+                        font-size: 11px;
+                        color: channel-remove-area.has-hover ? white : #ffffff60;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        width: 100%;
+                        height: 100%;
+                    }
+                }
+            }
+        }
+
+        // Keeps the header where it is, and shows a drop onto it.
+        if root.collapsed: Rectangle {
+            vertical-stretch: 1;
+            background: root.drop-highlight ? (root.drop-merges ? Theme.accent : Theme.warning) : Theme.line;
+        }
+        if !root.collapsed: Rectangle {
+            vertical-stretch: 1;
+            // The dock being dragged fades so the highlighted drop target
+            // reads as the thing about to receive it.
+            opacity: root.dragging ? 0.55 : 1.0;
+
+            for tick in root.dock.gridlines: Text {
+                x: 0px;
+                y: clamp(tick.at * parent.height - self.height / 2, 0px, max(0px, parent.height - self.height));
+                width: Plot.left - 6px;
+                text: tick.label;
+                font-size: 11px;
+                color: Theme.dim;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+
+            Rectangle {
+                x: Plot.left;
+                width: parent.width - Plot.left;
+                // Two visually distinct drops at the same drag geometry: a
+                // merge (Ctrl) tints the whole dock blue, since its contents
+                // are about to absorb the dragged one; a reorder only outlines
+                // it in amber, since nothing about its contents changes — it
+                // is just the position being landed on.
+                background: root.drop-highlight && root.drop-merges ? #23303f : Theme.panel;
+                border-width: root.drop-highlight ? 2px : 1px;
+                border-color: root.drop-highlight
+                    ? (root.drop-merges ? Theme.accent : Theme.warning)
+                    : Theme.line;
+                clip: true;
+
+                if !root.dock.has-data: Text {
+                    text: root.dock.status-text;
+                    font-size: 12px;
+                    color: Theme.dim;
+                }
+
+                for tick in root.dock.gridlines: Rectangle {
+                    x: 0px;
+                    y: tick.at * parent.height;
+                    height: 1px;
+                    background: Theme.grid;
+                }
+                for tick in root.position-ticks: Rectangle {
+                    x: tick.at * parent.width;
+                    y: 0px;
+                    width: 1px;
+                    background: Theme.grid;
+                }
+
+                for s in root.dock.series: Path {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: 100%;
+                    commands: s.commands;
+                    stroke: s.color;
+                    stroke-width: 1.5px;
+                    viewbox-width: root.dock.view-width;
+                    viewbox-height: root.dock.view-height;
+                    // Path defaults to `fit: contain`, which preserves the
+                    // viewbox's aspect ratio and letterboxes — since the
+                    // viewbox is always a 1000x1000 square (see
+                    // `VIEW_WIDTH`/`VIEW_HEIGHT` in main.rs) but docks are
+                    // wide rectangles, that left large blank margins on
+                    // either side of the trace. `fill` stretches x/y
+                    // independently to the element's actual size instead,
+                    // which is what a time/value plot needs.
+                    fit: fill;
+                }
+
+                if mouse.selecting: Rectangle {
+                    x: min(mouse.select-from, mouse.select-to) * parent.width;
+                    width: abs(mouse.select-to - mouse.select-from) * parent.width;
+                    background: Theme.accent.with-alpha(0.25);
+                }
+                if root.hovering: Rectangle {
+                    x: clamp(root.hover-fraction * parent.width, 0px, parent.width - 1px);
+                    y: 0px;
+                    width: 1px;
+                    background: Theme.dim;
+                }
+                if root.cursor-visible: Rectangle {
+                    x: clamp(root.cursor-fraction * parent.width - 1px, 0px, parent.width - 2px);
+                    y: 0px;
+                    width: 2px;
+                    height: 100%;
+                    background: Theme.playhead;
+                }
+
+                mouse := TouchArea {
+                    property <float> select-from;
+                    property <float> select-to;
+                    property <bool> pressing;
+                    property <bool> selecting;
+                    // Shift held on pressing: drag the playhead along.
+                    property <bool> scrubbing;
+                    pure function place() -> float {
+                        self.width > 0px ? clamp(self.mouse-x / self.width, 0, 1) : 0
+                    }
+                    width: 100%;
+                    height: 100%;
+
+                    // `moved` only fires while pressed, so hovering is
+                    // followed here too.
+                    pointer-event(event) => {
+                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                            self.pressing = true;
+                            self.scrubbing = event.modifiers.shift;
+                            self.select-from = self.place();
+                            self.select-to = self.select-from;
+                            if (self.scrubbing) {
+                                root.cursor-moved(self.place());
+                            }
+                        } else if (event.kind == PointerEventKind.move) {
+                            root.hovered(self.place());
+                            if (self.pressing && self.scrubbing) {
+                                root.cursor-moved(self.place());
+                            } else if (self.pressing) {
+                                self.select-to = self.place();
+                                // A click with an unsteady hand is still a click.
+                                if (abs(self.select-to - self.select-from) * self.width > 5px) {
+                                    self.selecting = true;
+                                }
+                            }
+                        } else if (event.kind == PointerEventKind.up && self.pressing) {
+                            self.pressing = false;
+                            if (self.selecting) {
+                                self.selecting = false;
+                                root.range-selected(self.select-from, self.select-to);
+                            } else if (!self.scrubbing) {
+                                root.cursor-moved(self.place());
+                            }
+                        } else if (event.kind == PointerEventKind.cancel) {
+                            self.pressing = false;
+                            self.selecting = false;
+                        }
+                    }
+                    changed has-hover => {
+                        if (!self.has-hover) {
+                            root.hover-ended();
+                        }
+                    }
+                    double-clicked => { root.zoom-reset(); }
+                    scroll-event(event) => {
+                        // Plain, unmodified scroll is rejected rather than
+                        // accepted, so it falls through to the "Stacked"
+                        // layout's `ListView` and scrolls the worksheet like
+                        // any normal page — without this, whichever dock
+                        // happened to be under the cursor mid-scroll would
+                        // zoom instead of the list moving, since every dock's
+                        // graph otherwise unconditionally accepted every
+                        // scroll event that crossed it. Ctrl+scroll is the
+                        // deliberate "I mean to zoom this chart" signal,
+                        // matching the same modifier-gated pattern other
+                        // tools (Figma, Google Maps, ...) use for scroll-to-
+                        // zoom over scrollable content.
+                        //
+                        // Shift/Alt alone (no Ctrl) still pan, unchanged from
+                        // before this gating was added: holding one of them
+                        // is already a deliberate gesture on its own — it's
+                        // only *plain* scroll that's ambiguous with "just
+                        // scrolling the page" — so requiring Ctrl on top of
+                        // Shift/Alt too would only relearn a shortcut that
+                        // was never actually accident-prone.
+                        if (!event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                            reject
+                        } else {
+                            // A plain mouse wheel only ever reports `delta-y`
+                            // (vertical), which `graph::zoom_scroll` reads as
+                            // zoom — there's no way to pan a zoomed-in window
+                            // without a trackpad's native `delta-x`. Holding
+                            // Shift or Alt redirects that same vertical wheel
+                            // motion into `delta-x` instead, the conventional
+                            // "modifier turns vertical scroll into
+                            // horizontal" gesture most apps already use.
+                            root.zoom-scrolled(
+                                event.delta-x / 1px + ((event.modifiers.shift || event.modifiers.alt) ? event.delta-y / 1px : 0),
+                                (event.modifiers.shift || event.modifiers.alt) ? 0 : event.delta-y / 1px,
+                                max(0.0, min(1.0, self.mouse-x / self.width)));
+                            accept
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

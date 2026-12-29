@@ -1,9 +1,10 @@
 //! Tiny persisted app config: the RBR/RSF install root path, so it doesn't
 //! have to be re-picked (via "RBR install root..." in `main.rs`) every time
-//! the app launches, and which panels are open and how wide.
+//! the app launches, which panels are open and how wide, and the recordings
+//! opened last.
 //!
-//! Deliberately minimal: one plain-text file holding the path, and one with
-//! a `name=number` line per layout setting. Read/write are pure functions over an explicit `config_dir`
+//! Deliberately minimal: one plain-text file holding the path, one with a
+//! `name=number` line per layout setting, and one with a recording per line. Read/write are pure functions over an explicit `config_dir`
 //! ([`default_dir`] says where that is on each platform), so both are unit
 //! testable against a temp directory without touching the user's real settings.
 
@@ -14,6 +15,9 @@ use std::path::{Path, PathBuf};
 
 const CONFIG_FILE_NAME: &str = "install_root.txt";
 const LAYOUT_FILE_NAME: &str = "layout.txt";
+const RECENT_FILE_NAME: &str = "recent.txt";
+/// How many recordings the start screen offers.
+const MOST_RECENT: usize = 8;
 
 /// The app's own folder: `%APPDATA%\sde-app` on Windows, elsewhere
 /// `$XDG_CONFIG_HOME/sde-app`, or `~/.config/sde-app` if that is not set.
@@ -89,6 +93,29 @@ pub fn save_layout(config_dir: &Path, settings: &[(&str, f32)]) -> io::Result<()
     std::fs::write(config_dir.join(LAYOUT_FILE_NAME), lines.concat())
 }
 
+/// The recordings opened last, newest first, without those that are gone.
+#[must_use]
+pub fn load_recent(config_dir: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(config_dir.join(RECENT_FILE_NAME)).unwrap_or_default();
+    let paths = text.lines().filter(|l| !l.is_empty()).map(PathBuf::from);
+    paths.filter(|path| path.is_file()).collect()
+}
+
+/// Put `recording` first in the list that [`load_recent`] returns.
+///
+/// # Errors
+///
+/// As [`save_install_root`], and best-effort in the same way.
+pub fn add_recent(config_dir: &Path, recording: &Path) -> io::Result<()> {
+    let mut recent = load_recent(config_dir);
+    recent.retain(|path| path != recording);
+    recent.insert(0, recording.to_path_buf());
+    recent.truncate(MOST_RECENT);
+    std::fs::create_dir_all(config_dir)?;
+    let lines = recent.iter().map(|p| format!("{}\n", p.to_string_lossy()));
+    std::fs::write(config_dir.join(RECENT_FILE_NAME), lines.collect::<String>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +181,23 @@ mod tests {
         let text = "map=yes\nnonsense\nsetup = 0\nwidth=NaN\n";
         std::fs::write(dir.join(LAYOUT_FILE_NAME), text).unwrap();
         assert_eq!(load_layout(&dir), HashMap::from([("setup".into(), 0.0)]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recent_recordings_are_newest_first_without_repeats_or_missing_files() {
+        let dir = temp_dir("recent");
+        assert!(load_recent(&dir).is_empty());
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<PathBuf> = (0..10).map(|i| dir.join(format!("{i}.ld"))).collect();
+        for file in &files {
+            std::fs::write(file, "").unwrap();
+            add_recent(&dir, file).unwrap();
+        }
+        add_recent(&dir, &files[5]).unwrap();
+        std::fs::remove_file(&files[9]).unwrap();
+        let expected = [5, 8, 7, 6, 4, 3, 2].map(|i: usize| files[i].clone());
+        assert_eq!(load_recent(&dir), expected);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

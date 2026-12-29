@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use sde_app::playback::{self, Course};
-use sde_app::{graph, timeline};
+use sde_app::{axis, graph, timeline};
 use slint::ComponentHandle;
 
 use super::{
@@ -74,6 +74,85 @@ fn on_course<T>(state: &AppState, f: impl FnOnce(&Course) -> T) -> Option<T> {
     }))
 }
 
+/// The part of the run or lap along the graphs' x-axis.
+pub struct AxisWindow {
+    start: f64,
+    span: f64,
+    /// Of the distance; `None` on a time axis, which is in ms.
+    units: Option<String>,
+}
+
+impl AxisWindow {
+    pub fn ticks(&self) -> Vec<axis::Tick> {
+        self.units.as_ref().map_or_else(
+            || axis::time_ticks(self.start, self.span),
+            |units| axis::distance_ticks(self.start, self.span, units),
+        )
+    }
+
+    /// Both ends, on a distance axis.
+    pub fn distance_text(&self) -> Option<String> {
+        let ends = || format!("{} - {}", self.text(0.0), self.text(1.0));
+        self.units.is_some().then(ends)
+    }
+
+    fn text(&self, fraction: f64) -> String {
+        let at = self.start + fraction * self.span;
+        self.units.as_ref().map_or_else(
+            || playback::clock(at),
+            |units| format!("{} {units}", axis::number(at, 0)),
+        )
+    }
+}
+
+/// `None` without a run. Of laps being compared, the first one counts.
+pub fn axis_window(state: &AppState) -> Option<AxisWindow> {
+    on_course(state, |course| {
+        let (visible, span) = graph::apply_zoom(course.ranges, course.zoom);
+        let Some(channel) = course.distance else {
+            let share = course.zoom.map_or(0.0, |z| z.0);
+            return Some(AxisWindow {
+                start: share * graph::shared_duration(course.ranges),
+                span,
+                units: None,
+            });
+        };
+        let from = graph::value_at(channel, course.ranges.first()?.0)?;
+        Some(AxisWindow {
+            start: graph::value_at(channel, visible.first()?.0)? - from,
+            span: graph::distance_axis_span(channel, &visible),
+            units: Some(channel.units.clone()),
+        })
+    })?
+}
+
+/// The recording times at a place across the graphs, one per range, and the
+/// playhead position there.
+fn place_at(state: &AppState, fraction: f64) -> Option<(Vec<Option<f64>>, Option<f64>)> {
+    on_course(state, |course| {
+        let (visible, span) = graph::apply_zoom(course.ranges, course.zoom);
+        let times = cursor_abs_times(&visible, span, fraction, state.axis_mode, course.distance);
+        let position = course.position(fraction, &times);
+        (times, position)
+    })
+}
+
+/// A place across the graphs as a share of the whole run, which is what the
+/// zoom window is in.
+pub fn share_at(state: &AppState, fraction: f64) -> Option<f64> {
+    let position = place_at(state, fraction)?.1?;
+    let length = on_course(state, |course| graph::shared_duration(course.ranges))?;
+    Some(position / length)
+}
+
+fn values_at(state: &AppState, times: &[Option<f64>]) -> Vec<String> {
+    let times: Vec<f64> = times.iter().copied().flatten().collect();
+    let docks = state.dock_channels.iter();
+    docks
+        .map(|group| cursor_text_for_group(state, group, &times))
+        .collect()
+}
+
 /// Put the cursor, the car and the playback bar where the playhead is.
 pub fn show(window: &AppWindow, shared: &Rc<RefCell<AppState>>) {
     let length = on_course(&shared.borrow(), |c| c.length_ms());
@@ -124,12 +203,7 @@ pub fn show(window: &AppWindow, shared: &Rc<RefCell<AppState>>) {
         window.set_cursor_visible(false);
         return;
     };
-    let abs_times: Vec<f64> = times.iter().copied().flatten().collect();
-    let values = state
-        .dock_channels
-        .iter()
-        .map(|group| cursor_text_for_group(&state, group, &abs_times));
-    window.set_cursor_values(to_model(values.collect()));
+    window.set_cursor_values(to_model(values_at(&state, &times)));
     window.set_cursor_visible(fraction.is_some());
     #[allow(clippy::cast_possible_truncation)]
     window.set_cursor_fraction(fraction.unwrap_or(0.0) as f32);
@@ -292,16 +366,30 @@ pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         show(window, state);
     });
     on!(on_cursor_moved, |window, state, fraction| {
-        let fraction = f64::from(fraction);
-        let position = on_course(&state.borrow(), |course| {
-            let (visible, span) = graph::apply_zoom(course.ranges, course.zoom);
-            let mode = state.borrow().axis_mode;
-            let times = cursor_abs_times(&visible, span, fraction, mode, course.distance);
-            course.position(fraction, &times)
-        });
+        let position = place_at(&state.borrow(), f64::from(fraction)).map(|(_, p)| p);
         if let Some(position) = position.flatten() {
             state.borrow_mut().player.position_ms = position;
             show(window, state);
+        }
+    });
+    on!(on_hover_moved, |window, state, fraction| {
+        let state = state.borrow();
+        let fraction = f64::from(fraction);
+        if let Some((times, _)) = place_at(&state, fraction) {
+            window.set_hover_values(to_model(values_at(&state, &times)));
+        }
+        let text = axis_window(&state).map_or_else(String::new, |axis| axis.text(fraction));
+        window.set_hover_text(text.into());
+    });
+    on!(on_range_selected, |window, state, from, to| {
+        let shares = {
+            let state = state.borrow();
+            let share = |fraction: f32| share_at(&state, f64::from(fraction));
+            share(from).zip(share(to))
+        };
+        if let Some((from, to)) = shares {
+            let zoom = graph::zoom_between(from, to);
+            apply_zoom(window, state, (!graph::is_full_zoom(zoom)).then_some(zoom));
         }
     });
 }
