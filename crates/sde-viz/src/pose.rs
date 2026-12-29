@@ -337,8 +337,10 @@ pub(crate) fn sample(times: &[f64], values: &[f64], t: f64) -> Option<f64> {
 
 /// Factor from the recorded steering value to -1..1 with right positive.
 fn right_factor<'a>(signal: &Signal, paths: impl Iterator<Item = &'a TrackPath>) -> Option<f64> {
-    // AC Rally documents its range and sign.
-    if signal.channel == "steer_angle" && signal.unit == Unit::Ratio {
+    // AC Rally documents its range and sign. RBR's `steering` was checked
+    // against the driven path; on snow there is too much counter-steering for
+    // the bends to tell.
+    if matches!(signal.channel.as_str(), "steer_angle" | "steering") && signal.unit == Unit::Ratio {
         return Some(1.0);
     }
     let lock = match signal.unit {
@@ -395,5 +397,20 @@ mod tests {
             sample(&[0.0, 5000.0, 10_000.0], &[0.0, 1.0, 2.0], 2500.0),
             Some(0.5)
         );
+    }
+
+    #[test]
+    fn rbr_steering_is_positive_to_the_right_without_any_bends() {
+        let signal = |channel: &str| Signal {
+            role: Role::Steering,
+            interpolate: true,
+            note: Default::default(),
+            channel: channel.into(),
+            timecodes: vec![0.0, 10.0],
+            values: vec![-0.5, 0.5],
+            unit: Unit::Ratio,
+        };
+        assert_eq!(right_factor(&signal("steering"), [].iter()), Some(1.0));
+        assert_eq!(right_factor(&signal("other"), [].iter()), None);
     }
 }

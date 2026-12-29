@@ -125,6 +125,10 @@ Relative to the install root; each path can be overridden.
   compression. `position.x|y|z` is in metres with Z up. `yaw` is in radians, clockwise
   from the car's rearward Y axis. RBR logs no camber. These meanings come from other
   programs' descriptions; check them against a capture.
+- Checked against the driven path of one snow stage (NGP 7, December 2026):
+  `steering` is positive to the right. `vecLinearAccelerationCar.x` is positive to
+  the left and `.y` to the rear, both in m/s^2, with spikes in the thousands at
+  impacts.
 
 ### Replay `.ini`
 
