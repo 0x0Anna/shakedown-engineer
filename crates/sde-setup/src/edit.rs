@@ -24,7 +24,7 @@ use sde_rbr::setup::{parse_lsp_str, raw_values, rewrite_lsp};
 use sde_rbr::RbrError;
 
 use crate::model::{Setup, SetupEntry, SetupValue};
-use crate::{acr, rbr};
+use crate::{acr, brakes, rbr};
 
 /// A number this many times larger or smaller than any known one is taken
 /// for a value in another unit.
@@ -50,7 +50,8 @@ pub struct Checked {
     /// Old and new value with the unit, e.g. `31 psi`.
     pub from: String,
     pub to: String,
-    /// Set when the value is unlike those in the car's other setups.
+    /// Set when the value is unlike those in the car's other setups, or was
+    /// rounded to the game's step.
     pub note: Option<String>,
 }
 
@@ -107,11 +108,16 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 }
 
 /// What the car's setups, this one included, have for one entry, each value
-/// once, numbers in ascending order.
+/// once, numbers in ascending order. Brake parts only from setups whose parts
+/// this one could take, see [`brakes`].
 #[must_use]
 pub fn known_values(setup: &Setup, siblings: &[Setup], group: &str, key: &str) -> Vec<SetupValue> {
     let mut known: Vec<SetupValue> = Vec::new();
-    for s in std::iter::once(setup).chain(siblings) {
+    for s in std::iter::once(setup).chain(
+        siblings
+            .iter()
+            .filter(|s| brakes::could_take(setup, s, group, key)),
+    ) {
         if let Some(entry) = s.group(group).and_then(|g| g.entry(key)) {
             if !known.contains(&entry.value) {
                 known.push(entry.value.clone());
@@ -141,6 +147,77 @@ pub fn is_choice(entry: &SetupEntry) -> bool {
     matches!(entry.value, SetupValue::Text(_)) || CHOICES.iter().any(|c| entry.key.contains(c))
 }
 
+/// Whether an entry is in the file but not the driver's to change: positions,
+/// and the discs and calipers of some cars in AC Rally.
+#[must_use]
+pub fn is_fixed(setup: &Setup, entry: &SetupEntry) -> bool {
+    let part = entry.key.rsplit('.').next().unwrap_or_default();
+    matches!(entry.value, SetupValue::Vector(_))
+        || (acr::brakes_are_fixed(setup)
+            && ["Disc", "Caliper"]
+                .iter()
+                .any(|p| part.eq_ignore_ascii_case(p)))
+}
+
+/// Check changes that are made together, each as group, key and value. Brake
+/// parts must fit each other once all are made.
+///
+/// # Errors
+///
+/// Why they cannot be made. One bad change rejects them all.
+pub fn check_all(
+    setup: &Setup,
+    siblings: &[Setup],
+    changes: &[(&str, &str, &str)],
+) -> Result<Vec<Checked>, String> {
+    use brakes::Part::{Caliper, Disc};
+    let is_part = |group, key| {
+        matches!(
+            brakes::part_of(setup, group, key),
+            Some((_, Disc | Caliper))
+        )
+    };
+    // Which pads fit depends on the new caliper, so discs and calipers go first.
+    let mut after = setup.clone();
+    for (group, key, value) in changes {
+        if is_part(group, key) {
+            let part = check(setup, siblings, group, key, value)?;
+            put(&mut after, &part.change);
+        }
+    }
+    let with_parts = after.clone();
+    let mut checked: Vec<Checked> = Vec::new();
+    for (group, key, value) in changes {
+        let base = if is_part(group, key) {
+            setup
+        } else {
+            &with_parts
+        };
+        let one = check(base, siblings, group, key, value)?;
+        let same =
+            |o: &Checked| o.change.group == one.change.group && o.change.key == one.change.key;
+        if checked.iter().any(same) {
+            return Err(format!("{} is given twice.", one.label));
+        }
+        put(&mut after, &one.change);
+        checked.push(one);
+    }
+    brakes::check_sets(setup, &after, siblings)?;
+    Ok(checked)
+}
+
+fn put(setup: &mut Setup, change: &Change) {
+    let entry = setup
+        .groups
+        .iter_mut()
+        .filter(|g| g.key == change.group)
+        .flat_map(|g| &mut g.entries)
+        .find(|e| e.key == change.key);
+    if let Some(entry) = entry {
+        entry.value = change.to.clone();
+    }
+}
+
 /// Check one proposed value, given as text without a unit.
 ///
 /// # Errors
@@ -162,6 +239,8 @@ pub fn check(
 
     let (to, note) = if matches!(entry.value, SetupValue::Vector(_)) {
         return Err(format!("{label} is a position, which is not changed here."));
+    } else if is_fixed(setup, entry) {
+        return Err(format!("{label} cannot be changed on this car."));
     } else if is_choice(entry) {
         let same = |k: &&SetupValue| k.display().eq_ignore_ascii_case(value);
         let Some(option) = known.iter().find(same) else {
@@ -176,9 +255,23 @@ pub fn check(
         let Some(number) = value.parse::<f64>().ok().filter(|n| n.is_finite()) else {
             return Err(format!("{label}: {value:?} is not a number."));
         };
-        let number = number + 0.0; // no negative zero
+        let asked = number + 0.0; // no negative zero
         let numbers: Vec<f64> = known.iter().filter_map(SetupValue::as_number).collect();
+        let step = acr::step(setup, &g.key);
+        let number = step.map_or(asked, |s| (asked / s).round() * s);
         let note = check_number(number, &numbers).map_err(|why| format!("{label}: {why}"))?;
+        let rounded = step
+            .filter(|_| number.to_bits() != asked.to_bits())
+            .map(|s| {
+                let show = |v| SetupValue::Number(v).display();
+                format!(
+                    "Rounded from {}: the game uses steps of {}.",
+                    show(asked),
+                    show(s)
+                )
+            });
+        let notes: Vec<_> = rounded.into_iter().chain(note).collect();
+        let note = (!notes.is_empty()).then(|| notes.join(" "));
         (SetupValue::Number(number), note)
     };
     if to.display() == entry.value.display() {
@@ -694,6 +787,57 @@ mod tests {
     }
 
     #[test]
+    fn a_value_is_rounded_to_the_games_step_where_it_is_known() {
+        let setup = |car: &str, value| Setup {
+            name: String::new(),
+            source: acr::SOURCE.into(),
+            car: Some(car.into()),
+            stage: None,
+            groups: vec![crate::SetupGroup {
+                key: "Dampers".into(),
+                name: "Dampers".into(),
+                entries: vec![SetupEntry {
+                    key: "FrontLeft.SlowRebound".into(),
+                    label: "Front Left Slow Rebound".into(),
+                    value: SetupValue::Number(value),
+                    unit: None,
+                }],
+            }],
+        };
+        let check = |car, from, to| {
+            let others = [setup(car, 3000.0), setup(car, 5000.0)];
+            super::check(
+                &setup(car, from),
+                &others,
+                "Dampers",
+                "FrontLeft.SlowRebound",
+                to,
+            )
+        };
+        let fabia = "SkodaFabiaRSRally2";
+        // As the game did with the same values.
+        for (from, asked, to) in [(4250.0, "3850", 3750.0), (3500.0, "3150", 3250.0)] {
+            let ok = check(fabia, from, asked).unwrap();
+            assert_eq!(ok.change.to, SetupValue::Number(to));
+            assert_eq!(ok.to, SetupValue::Number(to).display());
+            assert!(ok.note.unwrap().contains("steps of 250"));
+        }
+        assert_eq!(check(fabia, 4250.0, "3750").unwrap().note, None);
+        let both = check(fabia, 4250.0, "5600").unwrap().note.unwrap();
+        assert!(
+            both.contains("steps of 250") && both.contains("Outside"),
+            "{both}"
+        );
+        let same = check(fabia, 4250.0, "4300").unwrap_err();
+        assert!(same.contains("already"), "{same}");
+        let i20 = check("Hyundaii20NRally2", 4250.0, "3850").unwrap();
+        assert_eq!(i20.change.to, SetupValue::Number(3875.0));
+        let other = check("CitroenXsaraWRC", 4250.0, "3850").unwrap();
+        assert_eq!(other.change.to, SetupValue::Number(3850.0));
+        assert_eq!(other.note, None);
+    }
+
+    #[test]
     fn siblings_are_the_other_readable_lsp_files() {
         let dir = dir("siblings");
         for (name, text) in [
@@ -793,6 +937,9 @@ mod tests {
             let mut changes = Vec::new();
             for g in &opened.groups {
                 for e in &g.entries {
+                    if is_fixed(opened, e) {
+                        continue;
+                    }
                     let known = known_values(opened, &others, &g.key, &e.key);
                     if let Some(other) = known.iter().find(|v| **v != e.value) {
                         let text = other.display();

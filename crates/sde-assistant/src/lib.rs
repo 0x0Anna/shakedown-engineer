@@ -34,7 +34,7 @@ pub use prompt::{run_text, setup_text};
 pub use provider::{ask, Provider, Server, ServerKind};
 
 use schemars::JsonSchema;
-use sde_setup::edit::{check, Checked};
+use sde_setup::edit::{check_all, Checked};
 use sde_setup::Setup;
 use serde::{Deserialize, Serialize};
 
@@ -87,17 +87,12 @@ impl Recommendation {
     /// Why it cannot be applied. One bad change rejects them all, since half
     /// a recommendation (one side of the car, say) is another one.
     pub fn check(&self, setup: &Setup, siblings: &[Setup]) -> Result<Vec<Checked>, String> {
-        let mut checked: Vec<Checked> = Vec::new();
-        for c in &self.changes {
-            let group = group_of(setup, c);
-            let one = check(setup, siblings, group, &c.key, &c.value)?;
-            let same =
-                |o: &Checked| o.change.group == one.change.group && o.change.key == one.change.key;
-            if checked.iter().any(same) {
-                return Err(format!("{} is given twice.", one.label));
-            }
-            checked.push(one);
-        }
+        let changes: Vec<_> = self
+            .changes
+            .iter()
+            .map(|c| (group_of(setup, c), c.key.as_str(), c.value.as_str()))
+            .collect();
+        let checked = check_all(setup, siblings, &changes)?;
         if checked.is_empty() {
             return Err("It names no value to change.".into());
         }
@@ -191,6 +186,7 @@ mod tests {
             name: name.into(),
             source: "Test".into(),
             car: Some("Fabia".into()),
+            stage: None,
             groups: vec![SetupGroup {
                 key: "Axles".into(),
                 name: "Axles".into(),

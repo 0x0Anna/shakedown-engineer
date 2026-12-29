@@ -103,6 +103,7 @@ impl TryFrom<String> for Fingerprint {
 /// Replace what JSON cannot hold: a game file may parse to `inf` or `NaN`,
 /// which is kept as the text it was.
 pub(crate) fn storable(mut setup: Setup) -> Setup {
+    setup.stage = None; // the workbook keeps the stage in the context
     for e in setup.groups.iter_mut().flat_map(|g| &mut g.entries) {
         let ok = match &e.value {
             SetupValue::Number(v) => v.is_finite(),
@@ -222,6 +223,7 @@ pub(crate) mod json {
             name: sheet.name,
             source: sheet.source,
             car: sheet.car,
+            stage: None,
             groups: sheet
                 .groups
                 .into_iter()

@@ -17,7 +17,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 |---|---|---|
 | Telemetry: MoTeC `.ld`, iRacing `.ibt`, shtep `.tsv`, AC Rally CSV | `sde-formats/*` | Done |
 | Session model, laps, stage detection, run comparison, math channels, CSV export | `sde-core` | Done; stage detection and run comparison have no screen |
-| Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; no written file has been loaded in either game yet |
+| Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; saved setups load in both games |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
 | Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
@@ -40,6 +40,16 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 - Indicators at the cursor for surface, ABS/TC and handbrake. iRacing enum labels
   need `irsdk_defines.h`; do not guess the values.
 - RBR pacenotes and `.rpl` frames.
+- AC Rally setup options from the game's own data: which values a car offers, their range, step and
+  fitting parts, for every car. The game is in early access and these may change, so read them from the
+  user's install where possible, note the game version, and keep hand-written rules (`acr.rs`, `brakes.rs`)
+  only as a fallback. First see how other AC Rally projects do it, open and closed source: learn the
+  approach, check the licence, and copy no code or assets. Then check the result against the game's setup screen.
+- A driver setting for braking at the threshold without ABS: some lockup is then technique, not a setup fault.
+  Judge which axle locks first and for how long, and hold back the brake bias advice when it is only brief.
+- Pacenote changes for trouble spots: mark where time is lost, or where the car slides or stops, and open
+  or adjust the notes there. Work with existing tools: Pacenote Pal for AC Rally, Roadbook and the pacenote
+  editor for RBR. Check their file formats and licences first.
 - Circuit logger formats: XRK, VBOX, ADULOG, RUN, MLG.
 - 3D pose replay: `three-d` rendered off-screen to a texture, shown in Slint as an
   `Image` and synced to the timeline cursor.

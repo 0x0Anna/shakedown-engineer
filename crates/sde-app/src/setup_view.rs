@@ -350,6 +350,7 @@ mod tests {
             name: "Gravel".into(),
             source: sde_setup::acr::SOURCE.into(),
             car: Some(car.into()),
+            stage: None,
             groups: vec![],
         };
         assert!(car_mismatch(&setup("SkodaFabiaRSRally2"), "Skoda Fabia RS Rally2").is_none());
@@ -444,6 +445,7 @@ mod tests {
             name: name.into(),
             source: "test".into(),
             car: None,
+            stage: None,
             groups: vec![SetupGroup {
                 key: "Car".into(),
                 name: "Car".into(),

@@ -31,6 +31,7 @@
 #![allow(clippy::doc_markdown, clippy::too_long_first_doc_paragraph)]
 
 pub mod acr;
+pub mod brakes;
 pub mod edit;
 pub mod rbr;
 

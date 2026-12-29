@@ -205,3 +205,15 @@ Two things matter for writing it. The `u32` right after the string
 `CarSetupsSaveGameData` is the number of bytes that follow that field. The nine
 bytes before a setup's name are the head of an Unreal `FText`: `u32` flags (0x02
 or 0x12 seen), `0xff`, `u32` 1.
+
+The save also holds values the driver cannot change, and does not mark them. On the
+Fabia RS Rally2 the game offers no choice of brake disc or caliper, only of pad
+compound; a 355 mm disc written to a Sweden setup was shown as 300 mm. The Hyundai i20 N Rally2 is
+the same. Other cars do offer discs and calipers, within two limits: the large discs are
+for tarmac only (the Peugeot 206 has 370 mm in Monte Carlo, 295 and 305 mm in Greece and
+Sweden), and pads go with the caliper (17 calipers seen, each with one type of pads). The
+surface stored with a setup is often missing, and says gravel for one made in Monte Carlo.
+
+The game rounds numbers to steps the save does not state. On the Fabia, rebound saved as
+3850 and 3150 was shown as 3750 and 3250 Ns/m, so steps of 250. Steps differ by car: the
+Hyundai i20 N Rally2 has damper values that are multiples of 125 but not of 250.

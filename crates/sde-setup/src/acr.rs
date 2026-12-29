@@ -25,15 +25,59 @@ pub const SOURCE: &str = "AC Rally saved setup";
 ///
 /// Deliberately short. Only units confirmed against other data are listed:
 /// tyre pressure is psi (the recorded `wheel_pressure_*` channels sit at
-/// 28.9..29.6 psi against a 31 psi setting), and master cylinder bores are
-/// mm (19.05 and 20.64 are exactly 3/4" and 13/16"). Spring rates, anti-roll
+/// 28.9..29.6 psi against a 31 psi setting), master cylinder bores are
+/// mm (19.05 and 20.64 are exactly 3/4" and 13/16"), and the game's setup
+/// screen shows rebound in Ns/m. Spring rates, anti-roll
 /// bars, camber and toe are left unlabelled: their magnitudes fit several
 /// unit systems and a wrong unit on a setup sheet is worse than none.
 const UNITS: &[(&str, &str)] = &[
     ("TyrePressure", "psi"),
     ("MasterCylinderFront", "mm"),
     ("MasterCylinderRear", "mm"),
+    ("SlowRebound", "Ns/m"),
+    ("FastRebound", "Ns/m"),
 ];
+
+/// Steps the game rounds to, by car and group. They differ between cars and
+/// the save does not state them, so only cars with evidence are listed. On
+/// the Fabia, 3850 and 3150 in the save became 3750 and 3250 in the game.
+/// For the other two it is the common step of 14 different saved values.
+const STEPS: &[(&str, &str, f64)] = &[
+    ("SkodaFabiaRSRally2", "Dampers", 250.0),
+    ("Peugeot206", "Dampers", 250.0),
+    ("Hyundaii20NRally2", "Dampers", 125.0),
+];
+
+/// Cars whose setup screen offers pads, but no choice of disc or caliper.
+/// The game ignores another disc written to the save.
+const FIXED_BRAKES: &[&str] = &["SkodaFabiaRSRally2", "Hyundaii20NRally2"];
+
+#[must_use]
+pub fn brakes_are_fixed(setup: &Setup) -> bool {
+    let car = setup.car.as_deref().filter(|_| setup.source == SOURCE);
+    car.is_some_and(|car| FIXED_BRAKES.iter().any(|c| c.eq_ignore_ascii_case(car)))
+}
+
+/// The rally of the setup's stage: `Sweden` of `SwedenS1Vargasen`.
+pub(crate) fn rally(setup: &Setup) -> Option<&str> {
+    let stage = setup.stage.as_deref()?;
+    let end = stage
+        .as_bytes()
+        .windows(2)
+        .position(|w| w[0] == b'S' && w[1].is_ascii_digit())
+        .filter(|end| *end > 0);
+    Some(&stage[..end.unwrap_or(stage.len())])
+}
+
+/// The step of a car's values in one group, where it is known.
+#[must_use]
+pub fn step(setup: &Setup, group: &str) -> Option<f64> {
+    let car = setup.car.as_deref().filter(|_| setup.source == SOURCE)?;
+    STEPS
+        .iter()
+        .find(|(c, g, _)| c.eq_ignore_ascii_case(car) && g.eq_ignore_ascii_case(group))
+        .map(|(_, _, step)| *step)
+}
 
 /// Load every saved setup in a `CarSetupsDataSaveSlot.sav`, in file order.
 ///
@@ -75,6 +119,7 @@ pub fn from_saved(saved: &SavedSetup) -> Setup {
         name: saved.name.clone(),
         source: SOURCE.to_string(),
         car: Some(saved.car_id.clone()),
+        stage: Some(saved.stage.clone()).filter(|s| !s.is_empty()),
         groups,
     }
 }
@@ -185,8 +230,22 @@ mod tests {
     fn only_confirmed_units_are_attached() {
         assert_eq!(unit_for("Wheels.FrontLeft.TyrePressure"), Some("psi"));
         assert_eq!(unit_for("Brakes.BrakesMain.MasterCylinderRear"), Some("mm"));
+        assert_eq!(unit_for("Dampers.RearLeft.SlowRebound"), Some("Ns/m"));
         assert_eq!(unit_for("Suspensions.FrontLeft.SpringStiffness"), None);
         assert_eq!(unit_for("Wheels.FrontLeft.Camber"), None);
+    }
+
+    #[test]
+    fn the_rally_is_the_stage_up_to_its_number() {
+        let rally = |stage: &str| {
+            let mut s = saved(&[]);
+            s.stage = stage.into();
+            rally(&from_saved(&s)).map(ToString::to_string)
+        };
+        assert_eq!(rally("SwedenS1Vargasen").as_deref(), Some("Sweden"));
+        assert_eq!(rally("MonteCarloS2Sisteron").as_deref(), Some("MonteCarlo"));
+        assert_eq!(rally("S1").as_deref(), Some("S1"));
+        assert_eq!(rally(""), None);
     }
 
     #[test]

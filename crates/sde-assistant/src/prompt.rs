@@ -3,8 +3,9 @@
 use std::fmt::Write as _;
 
 use sde_analysis::{RunInfo, RunReport};
-use sde_setup::edit::{is_choice, known_values};
-use sde_setup::{Setup, SetupValue};
+use sde_setup::brakes::other_sets;
+use sde_setup::edit::{is_choice, is_fixed, known_values};
+use sde_setup::{acr, Setup, SetupValue};
 
 pub const SYSTEM: &str = "\
 You are the race engineer in Shakedown Engineer, an app for tuning car setups for the rally games \
@@ -31,8 +32,13 @@ answer explains in words and is never empty.
 without the unit: the bare number or option and nothing else. Where the table shows no unit, it is not known: stay near the present value.
 - The setup file does not state a value's limits. The last column shows what this car's other setups \
 use. Stay inside that where you can, and take named options and choices only from it.
+- Brake disc, caliper and pads of a wheel go together. To change a disc or caliper, take a whole \
+set listed below the table, with one of its pads, as changes of one recommendation.
+- Only what is in the table can be changed. If the driver asks for another part, say that the app cannot change it.
 - Change left and right together unless there is a reason for a difference.
-- Keep steps modest, usually 5 to 20 percent, unless the driver asks for more.
+- The game rounds to steps of its own. Where the table gives the step, use a multiple of it; \
+elsewhere prefer values that fit the spacing of the ones shown.
+- Keep changes modest, usually 5 to 20 percent and at least one step, unless the driver asks for more.
 - Recommend no change that has the value it already has. If no setup is open, recommend none.
 
 Write for a driver between runs: short and plain, no Markdown.";
@@ -61,8 +67,8 @@ pub fn setup_text(setup: &Setup, siblings: &[Setup]) -> String {
     out.push_str("group | key | value | in this car's setups\n");
     for group in &setup.groups {
         for entry in &group.entries {
-            // Positions are not changed by the app.
-            if matches!(entry.value, SetupValue::Vector(_)) {
+            // The model is not shown what it cannot change.
+            if is_fixed(setup, entry) {
                 continue;
             }
             let known = known_values(setup, siblings, &group.key, &entry.key);
@@ -76,9 +82,29 @@ pub fn setup_text(setup: &Setup, siblings: &[Setup]) -> String {
                     format!("options: {}", all.join(", "))
                 }
             };
+            let step = acr::step(setup, &group.key).filter(|_| entry.value.as_number().is_some());
+            let known = step.map_or(known.clone(), |s| {
+                format!("{known}, steps of {}", SetupValue::Number(s).display())
+            });
             let (group, key, value) = (&group.key, &entry.key, entry.display());
             let _ = writeln!(out, "{group} | {key} | {value} | {known}");
         }
+    }
+    let sets = other_sets(setup, siblings);
+    if !sets.is_empty() {
+        out.push_str(
+            "Other brake sets of this car for this surface:\nwheel | disc | caliper | pads\n",
+        );
+    }
+    for s in sets {
+        let pads: Vec<_> = s.pads.iter().map(SetupValue::display).collect();
+        let (disc, caliper) = (s.disc.display(), s.caliper.display());
+        let _ = writeln!(
+            out,
+            "{} | {disc} | {caliper} | {}",
+            s.wheel,
+            pads.join(" or ")
+        );
     }
     out
 }

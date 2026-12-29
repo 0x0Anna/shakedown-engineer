@@ -107,6 +107,7 @@ pub fn from_lsp(parsed: &LspSetup, name: &str) -> Setup {
         // `SavedGames\<CarPhysicsFolder>\` folder they live in. Callers
         // with that context (the replay `.ini`) fill this in.
         car: None,
+        stage: None,
         groups,
     }
 }

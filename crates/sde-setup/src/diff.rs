@@ -233,6 +233,7 @@ mod tests {
             name: name.into(),
             source: "test".into(),
             car: None,
+            stage: None,
             groups: groups
                 .into_iter()
                 .map(|(key, entries)| SetupGroup {
