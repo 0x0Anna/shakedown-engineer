@@ -326,6 +326,7 @@ fn save_lsp(
         Destination::New(name) => {
             let name = lsp_file_name(name)?;
             let target = path.with_file_name(format!("{name}.lsp"));
+            refuse_taken(&target)?;
             create(&target, &new)?;
             (target, None)
         }
@@ -497,6 +498,25 @@ fn create(path: &Path, bytes: &[u8]) -> Result<(), EditError> {
         let _ = fs::remove_file(path); // ours, and incomplete
         io("write", path)(e)
     })
+}
+
+/// Refuse a name that differs from an existing file's only in case: to the
+/// game they are the same file, even where the file system tells them apart.
+fn refuse_taken(path: &Path) -> Result<(), EditError> {
+    let lower = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let files = path.parent().and_then(|dir| fs::read_dir(dir).ok());
+    let taken = files
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some(f.ok()?.path()))
+        .find(|p| lower(p) == lower(path));
+    match taken {
+        Some(taken) => refuse(format!(
+            "There is already a setup named {:?}.",
+            taken.file_stem().unwrap_or_default().to_string_lossy()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Put `new` in place of a file that must still hold `old`.
