@@ -86,15 +86,24 @@ goes.
   zero data retention.
 - **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
   is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`.
-- **LM Studio** or **llama.cpp**, on this computer: start the server, then press
-  Connect. LM Studio listens on port 1234. llama.cpp's port depends on its
+- **LM Studio** or **llama.cpp**, on this computer or another one in your
+  network: start the server, then press Connect. For another computer, enter its
+  address, such as `192.168.1.5:1234`, and let its server accept connections from
+  the network. LM Studio listens on port 1234. llama.cpp's port depends on its
   version (9931 now, 8080 before), so change the address if it does not answer.
   Load the model with a context of 16384 or more, since a setup alone can take
   6000 tokens:
 
   ```sh
-  llama-server -m Muse-Glimmer-30B-Q4_K_M.gguf -c 32768 -np 1
+  llama-server -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf -c 32768 -np 1 --min-p 0 --load-mode none --reasoning-effort high
   ```
+
+  Of the local models tried, Muse Glimmer 1.5 (16 GB of video memory) did best,
+  with Gemma 4 31B (20 GB) close behind; an answer takes one to two minutes. Still
+  judge each change yourself: both sometimes suggest one that works against the
+  complaint. `--load-mode none` keeps the model out of system memory. The app
+  sends no temperature, so the values in the model's file apply. In LM Studio, set
+  the reasoning effort to high where you load the model.
 
   If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`. The keys for
   Claude and OpenAI are never sent to it.

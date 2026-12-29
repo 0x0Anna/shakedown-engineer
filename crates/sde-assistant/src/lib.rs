@@ -89,7 +89,8 @@ impl Recommendation {
     pub fn check(&self, setup: &Setup, siblings: &[Setup]) -> Result<Vec<Checked>, String> {
         let mut checked: Vec<Checked> = Vec::new();
         for c in &self.changes {
-            let one = check(setup, siblings, &c.group, &c.key, &c.value)?;
+            let group = group_of(setup, c);
+            let one = check(setup, siblings, group, &c.key, &c.value)?;
             let same =
                 |o: &Checked| o.change.group == one.change.group && o.change.key == one.change.key;
             if checked.iter().any(same) {
@@ -101,6 +102,23 @@ impl Recommendation {
             return Err("It names no value to change.".into());
         }
         Ok(checked)
+    }
+}
+
+/// The group a change means. Models sometimes copy the key and name another
+/// group; if only one group has that key, it is clear which value was meant.
+fn group_of<'a>(setup: &'a Setup, change: &'a ProposedChange) -> &'a str {
+    let named = setup.group(&change.group);
+    if named.is_some_and(|g| g.entry(&change.key).is_some()) {
+        return &change.group;
+    }
+    let mut with_key = setup
+        .groups
+        .iter()
+        .filter(|g| g.entry(&change.key).is_some());
+    match (with_key.next(), with_key.next()) {
+        (Some(only), None) => &only.key,
+        _ => &change.group,
     }
 }
 
@@ -214,6 +232,25 @@ mod tests {
         assert!(check(&[("Rear", "8000"), ("Pads", "Ceramic")]).is_err());
         assert!(check(&[("Rear", "8000"), ("rear", "7000")]).is_err());
         assert!(check(&[]).is_err());
+    }
+
+    #[test]
+    fn a_wrong_group_is_corrected_only_if_one_group_has_the_key() {
+        let mut open = setup("a", 9000.0, "Soft");
+        let change = |group: &str| {
+            let mut r = recommend(&[("Rear", "8000")]);
+            r.changes[0].group = group.into();
+            r
+        };
+        let checked = change("Drive").check(&open, &[]).unwrap();
+        assert_eq!(checked[0].change.group, "Axles");
+
+        let mut second = open.groups[0].clone();
+        second.key = "Wheels".into();
+        open.groups.push(second);
+        assert!(change("Drive").check(&open, &[]).is_err());
+        let checked = change("Wheels").check(&open, &[]).unwrap();
+        assert_eq!(checked[0].change.group, "Wheels");
     }
 
     #[test]

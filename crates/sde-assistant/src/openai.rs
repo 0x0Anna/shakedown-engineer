@@ -118,6 +118,22 @@ fn openai_request(model: &str, question: &Question) -> Value {
     })
 }
 
+/// A number without a unit, or an option as the games write them: gears
+/// `46//14*26//16`, ramps `35_50`, parts `Alcon_2349_H_4x38.1/41.3`. Local
+/// models are held to it while they write; without it some put brackets or
+/// quotes there.
+const VALUE_PATTERN: &str =
+    r"^(-?[0-9]+(\.[0-9]+)?([_/*]+[0-9]+)*|\(?[A-Za-z][A-Za-z0-9 ._:/*()+-]*)$";
+
+fn local_schema() -> Value {
+    let mut schema = schema();
+    let value = "/properties/recommendations/items/properties/changes/items/properties/value";
+    if let Some(value) = schema.pointer_mut(value) {
+        value["pattern"] = VALUE_PATTERN.into();
+    }
+    schema
+}
+
 fn local_request(model: &str, question: &Question) -> Value {
     let mut messages = vec![json!({"role": "system", "content": prompt::SYSTEM})];
     messages.extend(talk(question));
@@ -125,7 +141,7 @@ fn local_request(model: &str, question: &Question) -> Value {
         "model": model,
         "messages": messages,
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "reply", "strict": true, "schema": schema(),
+            "name": "reply", "strict": true, "schema": local_schema(),
         }},
         "max_tokens": MAX_TOKENS,
         "stream": false,
@@ -389,6 +405,9 @@ mod tests {
                 object.values().for_each(check);
             }
         }
+        check(&local_schema());
+        let pattern = local_schema().to_string().matches("pattern").count();
+        assert_eq!(pattern, 1, "the value has moved in the schema");
         let schema = schema();
         check(&schema);
         assert!(schema.to_string().matches("additionalProperties").count() == 3);

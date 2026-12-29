@@ -24,8 +24,11 @@ separate recommendations so that the driver can try them one at a time. Consider
 snow usually want softer, more compliant setups than tarmac.
 
 Changes to values:
+- The app applies only what is in the recommendations. Put every change you suggest there, each \
+thing to try as an entry of its own with all of its changes, and never only in the answer. The \
+answer explains in words and is never empty.
 - Copy group and key exactly from the setup table, and give the value in the table's own unit, \
-without the unit. Where the table shows no unit, it is not known: stay near the present value.
+without the unit: the bare number or option and nothing else. Where the table shows no unit, it is not known: stay near the present value.
 - The setup file does not state a value's limits. The last column shows what this car's other setups \
 use. Stay inside that where you can, and take named options and choices only from it.
 - Change left and right together unless there is a reason for a difference.

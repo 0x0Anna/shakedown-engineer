@@ -216,11 +216,14 @@ impl Settings {
 }
 
 /// The model to start with when none of `models` was chosen before: Muse
-/// Glimmer, which this was tried with, or else the first.
+/// Glimmer 1.5, which did best in a comparison of local models, an older
+/// Muse Glimmer, or else the first.
 #[must_use]
 pub fn first_choice(models: &[String]) -> Option<&String> {
-    let tried = |m: &&String| m.to_lowercase().contains("muse-glimmer");
-    models.iter().find(tried).or_else(|| models.first())
+    let named = |name| models.iter().find(|m| m.to_lowercase().contains(name));
+    named("muse-glimmer-1.5")
+        .or_else(|| named("muse-glimmer"))
+        .or_else(|| models.first())
 }
 
 /// A model's id without the folders and the ending of its file: llama.cpp's
@@ -274,6 +277,8 @@ mod tests {
         assert_eq!(first_choice(&ids), Some(&ids[1]));
         assert_eq!(first_choice(&ids[..1]), Some(&ids[0]));
         assert_eq!(first_choice(&[]), None);
+        let both = ["meta/muse-glimmer", "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"].map(String::from);
+        assert_eq!(first_choice(&both), Some(&both[1]));
     }
 
     #[test]
