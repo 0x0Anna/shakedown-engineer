@@ -1,4 +1,4 @@
-//! The assistant panel: questions to Claude about the run on the graphs and
+//! The assistant panel: questions to a language model about the run on the graphs and
 //! the open setup, and saving the changes it recommends.
 
 use std::cell::RefCell;
@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use sde_app::assistant_settings::{first_choice, short_model, Choice, Settings, OPENAI_MODELS};
 use sde_app::{assistant_view, setup_view};
 use sde_assistant::{Answer, Conversation, Job, Question, Recommendation};
 use sde_setup::edit::{self, Checked, Destination};
@@ -18,12 +19,14 @@ use super::{analysis_panel, AppState, AppWindow, ChatEntryData, RecommendationDa
 /// AC Rally's own program. It holds the setups in memory and writes them back.
 const ACR_PROGRAM: &str = "acr.exe";
 
-type Inbox = Arc<Mutex<Option<Result<Answer, String>>>>;
+type Inbox<T> = Arc<Mutex<Option<Result<T, String>>>>;
 
 struct Pending {
     text: String,
     question: Question,
-    inbox: Inbox,
+    /// The model asked, if the user chose one.
+    model: String,
+    inbox: Inbox<Answer>,
     _job: Job,
 }
 
@@ -42,6 +45,95 @@ pub struct Assistant {
     items: Vec<Item>,
     /// The other setups of the open setup's car.
     siblings: Vec<Setup>,
+    settings: Option<Settings>,
+    /// Of the chosen provider.
+    models: Vec<String>,
+    listing: Option<(Inbox<Vec<String>>, Job)>,
+}
+
+impl Assistant {
+    fn settings(&mut self) -> &mut Settings {
+        self.settings.get_or_insert_with(|| {
+            super::config_dir().map_or_else(Settings::default, |dir| Settings::load(&dir))
+        })
+    }
+
+    fn save_settings(&mut self) {
+        if let Some(dir) = super::config_dir() {
+            // Best effort, like the layout.
+            let _ = self.settings().save(&dir);
+        }
+    }
+}
+
+fn show_provider(window: &AppWindow, panel: &mut Assistant) {
+    let settings = panel.settings().clone();
+    let position = |c: &Choice| *c == settings.choice;
+    let index = Choice::ALL.iter().position(position).unwrap_or(0);
+    window.set_assistant_provider(i32::try_from(index).unwrap_or(0));
+    window.set_assistant_is_local(settings.choice.server_kind().is_some());
+    window.set_assistant_address(settings.address().into());
+    let labels: Vec<slint::SharedString> =
+        panel.models.iter().map(|m| short_model(m).into()).collect();
+    window.set_assistant_models(slint::ModelRc::new(slint::VecModel::from(labels)));
+    let model = panel.models.iter().position(|m| m == settings.model());
+    window.set_assistant_model(model.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
+    window.set_assistant_destination(settings.destination(panel.conversation.is_empty()).into());
+}
+
+/// Fill the list of models, asking the server if a local one is chosen.
+fn list_models(window: &AppWindow, panel: &mut Assistant) {
+    panel.listing = None;
+    let settings = panel.settings().clone();
+    // The last one can still be asked for while its server says nothing.
+    let last = Some(settings.model().to_string()).filter(|m| !m.is_empty());
+    panel.models = last.into_iter().collect();
+    window.set_assistant_server_text("".into());
+    match settings.server() {
+        None if settings.choice == Choice::OpenAi => {
+            let known = OPENAI_MODELS.map(String::from);
+            panel.models.retain(|m| !known.contains(m));
+            panel.models.extend(known);
+        }
+        None => {}
+        Some(Err(why)) => window.set_assistant_server_text(why.into()),
+        Some(Ok(server)) => {
+            window.set_assistant_server_text("Looking for models...".into());
+            let inbox = Inbox::default();
+            let (weak, slot) = (window.as_weak(), inbox.clone());
+            let job = server.models(move |result| {
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(result);
+                }
+                let _ = weak.upgrade_in_event_loop(|w| w.invoke_assistant_models_listed());
+            });
+            panel.listing = Some((inbox, job));
+        }
+    }
+    show_provider(window, panel);
+}
+
+fn models_listed(window: &AppWindow, panel: &mut Assistant) {
+    // Nothing is there if this is from a server no longer chosen.
+    let inbox = panel.listing.as_ref().map(|(inbox, _)| inbox.clone());
+    let result = inbox.and_then(|i| i.lock().ok()?.take());
+    let Some(result) = result else { return };
+    panel.listing = None;
+    let text = match result {
+        Ok(models) if models.is_empty() => "The server has no model.".to_string(),
+        Ok(models) => {
+            if !models.iter().any(|m| m == panel.settings().model()) {
+                let first = first_choice(&models).cloned().unwrap_or_default();
+                panel.settings().set_model(&first);
+                panel.save_settings();
+            }
+            panel.models = models;
+            String::new()
+        }
+        Err(why) => why,
+    };
+    window.set_assistant_server_text(text.into());
+    show_provider(window, panel);
 }
 
 fn siblings(state: &AppState) -> Vec<Setup> {
@@ -125,6 +217,11 @@ fn ask(window: &AppWindow, state: &Rc<RefCell<AppState>>, text: &str) {
     if text.is_empty() || state.assistant.pending.is_some() {
         return;
     }
+    let settings = state.assistant.settings().clone();
+    let provider = match settings.provider() {
+        Ok(provider) => provider,
+        Err(why) => return window.set_assistant_status_text(why.into()),
+    };
     let run = analysis_panel::report(&state).map(|r| sde_assistant::run_text(&r));
     // Other setups may have been saved in the game in the meantime.
     state.assistant.siblings = siblings(&state);
@@ -135,7 +232,7 @@ fn ask(window: &AppWindow, state: &Rc<RefCell<AppState>>, text: &str) {
 
     let inbox = Inbox::default();
     let (weak, slot) = (window.as_weak(), inbox.clone());
-    let job = sde_assistant::ask(&question, move |result| {
+    let job = sde_assistant::ask(provider, &question, move |result| {
         if let Ok(mut slot) = slot.lock() {
             *slot = Some(result);
         }
@@ -144,6 +241,10 @@ fn ask(window: &AppWindow, state: &Rc<RefCell<AppState>>, text: &str) {
     });
     state.assistant.pending = Some(Pending {
         text: text.to_string(),
+        model: match settings.choice {
+            Choice::Claude => "Claude".into(),
+            _ => short_model(settings.model()).to_string(),
+        },
         question,
         inbox,
         _job: job,
@@ -183,12 +284,16 @@ fn answered(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     };
     window.set_assistant_busy(false);
     let reply = answer.reply;
-    state.assistant.conversation.add(pending.question, &reply);
+    state
+        .assistant
+        .conversation
+        .add(pending.question.clone(), &reply);
     add_entry(window, false, &reply.answer);
+    show_provider(window, &mut state.assistant);
     window.set_assistant_status_text(
         format!(
-            "{} tokens read, {} written.",
-            answer.input_tokens, answer.output_tokens
+            "{}: {} tokens read, {} written.",
+            pending.model, answer.input_tokens, answer.output_tokens
         )
         .into(),
     );
@@ -294,7 +399,48 @@ fn save_and_show(window: &AppWindow, state: &Rc<RefCell<AppState>>, new_name: Op
     }
 }
 
+fn connect_provider(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_provider_chosen(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = &mut shared.borrow_mut().assistant;
+        let choice = usize::try_from(index).ok().and_then(|i| Choice::ALL.get(i));
+        panel.settings().choice = choice.copied().unwrap_or_default();
+        panel.save_settings();
+        list_models(&window, panel);
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_model_chosen(move |index| {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = &mut shared.borrow_mut().assistant;
+        let model = usize::try_from(index)
+            .ok()
+            .and_then(|i| panel.models.get(i).cloned());
+        if let Some(model) = model {
+            panel.settings().set_model(&model);
+            panel.save_settings();
+        }
+        show_provider(&window, panel);
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_address_entered(move |address| {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = &mut shared.borrow_mut().assistant;
+        panel.settings().set_address(&address);
+        panel.save_settings();
+        list_models(&window, panel);
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_models_listed(move || {
+        if let Some(window) = weak.upgrade() {
+            models_listed(&window, &mut shared.borrow_mut().assistant);
+        }
+    });
+    list_models(window, &mut state.borrow_mut().assistant);
+}
+
 pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    connect_provider(window, state);
     let (weak, shared) = (window.as_weak(), state.clone());
     window.on_assistant_asked(move |text| {
         if let Some(window) = weak.upgrade() {
@@ -317,7 +463,14 @@ pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.on_assistant_cleared(move || {
         let Some(window) = weak.upgrade() else { return };
         let mut state = shared.borrow_mut();
-        state.assistant = Assistant::default();
+        let old = std::mem::take(&mut state.assistant);
+        state.assistant = Assistant {
+            settings: old.settings,
+            models: old.models,
+            listing: old.listing,
+            ..Assistant::default()
+        };
+        show_provider(&window, &mut state.assistant);
         window.set_chat(slint::ModelRc::default());
         window.set_assistant_busy(false);
         window.set_assistant_status_text("".into());

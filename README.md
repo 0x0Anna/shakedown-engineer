@@ -37,7 +37,8 @@ Working in the app:
 - **Setups** — a `.lsp` parser, a sim-agnostic setup model, a diff engine, and
   a setup panel that auto-resolves the loaded run's sheet and can show only
   what differs from another.
-- **Assistant** — ask Claude about the run on the charts and the open setup. It
+- **Assistant** — ask Claude, an OpenAI model or a local one (LM Studio,
+  llama.cpp) about the run on the charts and the open setup. It
   answers and recommends changes; tick the ones to try and save them as a new
   setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
   checked against the setup first, and a file that is replaced is backed up to
@@ -70,19 +71,38 @@ Setup screens are next.
 | Ctrl+1 to Ctrl+5 | Channels, map and car, analysis, setup, assistant panel |
 | Ctrl+scroll on a chart | Zoom; add Shift to pan |
 
-### Signing in for the assistant
+### Who answers in the assistant
 
-The assistant uses the Claude API on your own account, which is billed for it.
-Everything else works without it.
+Choose it above the question. The line below the choice says where a question
+goes.
 
-```sh
-ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
-```
+- **Claude** (Claude Opus 5.6), on your own API account:
+
+  ```sh
+  ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+  ```
+
+  It needs 30-day data retention, so it does not work for an organization with
+  zero data retention.
+- **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
+  is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`.
+- **LM Studio** or **llama.cpp**, on this computer: start the server, then press
+  Connect. LM Studio listens on port 1234. llama.cpp's port depends on its
+  version (9931 now, 8080 before), so change the address if it does not answer.
+  Load the model with a context of 16384 or more, since a setup alone can take
+  6000 tokens:
+
+  ```sh
+  llama-server -m Muse-Glimmer-30B-Q4_K_M.gguf -c 32768 -np 1
+  ```
+
+  If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`. The keys for
+  Claude and OpenAI are never sent to it.
 
 A question sends your text, the analysis of the run (with the car and venue
-names) and the setup's values to Anthropic. The recording, the driver's name,
-file names and setup names are not sent. The model, Claude Opus 5.6, needs 30-day
-data retention, so it does not work for an organization with zero data retention.
+names) and the setup's values. The recording, the driver's name, file names and
+setup names are not sent. After a change of model, the next question also sends
+the talk so far; "New talk" starts afresh.
 
 ## Workspace layout
 
@@ -95,7 +115,7 @@ crates/
 ├── sde-formats/rbr/     # RBR/RSF companion files: install paths, replay .ini, .lsp setups
 ├── sde-core/            # Session/Channel/Lap data model, wraps sde-formats
 ├── sde-setup/           # Sim-agnostic setup model, diff engine, saving changes, per-sim adapters
-├── sde-assistant/       # Questions to Claude and the setup changes it recommends
+├── sde-assistant/       # Questions to Claude, OpenAI or a local model, and the setup changes they recommend
 ├── sde-analysis/        # Vehicle analysis and engineer report
 ├── sde-gis/             # Track path, corners, map overlays, GeoJSON
 ├── sde-workbook/        # Setup revisions, runs and driver feedback

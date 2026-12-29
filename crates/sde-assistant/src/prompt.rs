@@ -1,4 +1,4 @@
-//! What Claude is told.
+//! What the model is told.
 
 use std::fmt::Write as _;
 

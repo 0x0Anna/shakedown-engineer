@@ -7,6 +7,7 @@
 //! `main.rs`.
 
 pub mod analysis_view;
+pub mod assistant_settings;
 pub mod assistant_view;
 pub mod config;
 pub mod graph;

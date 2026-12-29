@@ -1,4 +1,4 @@
-//! The setup assistant: a conversation with Claude about one run and the
+//! The setup assistant: a conversation with a language model about one run and the
 //! setup it was driven on. Replies carry recommended changes as data, which
 //! [`Recommendation::check`] tests against the open setup; nothing here
 //! writes a file.
@@ -11,25 +11,34 @@
 //! telemetry itself, nor the driver's name, file names, paths or the names
 //! of setups.
 //!
-//! The account is whatever the Anthropic SDK finds: `ANTHROPIC_API_KEY`, or
-//! the sign-in of `ant auth login`. This crate neither stores nor logs it.
+//! # Who answers
+//!
+//! A [`Provider`]: Claude, a model of OpenAI, or one that LM Studio or
+//! llama.cpp runs locally. The account for Claude is whatever the Anthropic
+//! SDK finds: `ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`. OpenAI's
+//! key is `OPENAI_API_KEY`. This crate neither stores nor logs them, and a
+//! local server gets neither.
 
 // As in the rest of the workspace: these fire on product names and on the
 // context-first doc style.
 #![allow(clippy::doc_markdown, clippy::too_long_first_doc_paragraph)]
 
-mod client;
+mod claude;
+mod job;
+mod openai;
 mod prompt;
+mod provider;
 
-pub use client::{ask, Answer, Job};
+pub use job::Job;
 pub use prompt::{run_text, setup_text};
+pub use provider::{ask, Provider, Server, ServerKind};
 
 use schemars::JsonSchema;
 use sde_setup::edit::{check, Checked};
 use sde_setup::Setup;
 use serde::{Deserialize, Serialize};
 
-/// What Claude answers with.
+/// What the model answers with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Reply {
     /// The answer to the driver, in plain text without Markdown.
@@ -37,6 +46,15 @@ pub struct Reply {
     /// Setup changes worth trying, most useful first. Empty if the question
     /// does not call for any.
     pub recommendations: Vec<Recommendation>,
+}
+
+/// A reply and what it took.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub reply: Reply,
+    /// Everything read, cached or not.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
 }
 
 /// One thing to try: all of its changes belong together.

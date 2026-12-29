@@ -8,9 +8,8 @@ use anthropic::types::beta::messages::{
     BetaStopReason, BetaThinkingConfigAdaptive, MessageCreateParams,
 };
 use anthropic::{ApiErrorKind, CallError, Client};
-use tokio::sync::oneshot;
 
-use crate::{prompt, Question, Reply};
+use crate::{prompt, Answer, Question, Reply};
 
 const MODEL: &str = "claude-opus-5-6";
 /// Thinking included, so well above any answer.
@@ -20,55 +19,11 @@ const TIMEOUT: Duration = Duration::from_secs(300);
 const NO_ACCOUNT: &str = "No sign-in for the Claude API was found. Run \"ant auth login\" in a \
     terminal, or set the ANTHROPIC_API_KEY environment variable and restart the app.";
 
-/// A reply and what it took.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    pub reply: Reply,
-    /// Everything read, cached or not.
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-}
-
-/// A question on its way. Dropping it stops the request, and its callback is
-/// then not called.
-#[derive(Debug)]
-pub struct Job {
-    _stop: oneshot::Sender<()>,
-}
-
-/// Send `question` from a thread of its own and call `done` there with the
-/// answer, or with what went wrong as a sentence for the user.
-#[must_use = "dropping the job stops the request"]
-pub fn ask(question: &Question, done: impl FnOnce(Result<Answer, String>) + Send + 'static) -> Job {
-    let params = params(question);
-    let (stop, mut stopped) = oneshot::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let result = match runtime {
-            Err(e) => Some(Err(format!("The request could not be started: {e}"))),
-            Ok(runtime) => runtime.block_on(async {
-                let request = async {
-                    // Built for each question, so that a new sign-in counts.
-                    let client = Client::from_env()
-                        .map_err(|e| format!("The Claude API sign-in cannot be used: {e}"))?;
-                    send(&client, params).await
-                };
-                tokio::select! {
-                    _ = &mut stopped => None,
-                    result = request => Some(result),
-                }
-            }),
-        };
-        // It may have been dropped while the answer was read.
-        if let (Some(result), Err(oneshot::error::TryRecvError::Empty)) =
-            (result, stopped.try_recv())
-        {
-            done(result);
-        }
-    });
-    Job { _stop: stop }
+pub async fn ask(question: &Question) -> Result<Answer, String> {
+    // Built for each question, so that a new sign-in counts.
+    let client =
+        Client::from_env().map_err(|e| format!("The Claude API sign-in cannot be used: {e}"))?;
+    send(&client, params(question)).await
 }
 
 fn params(question: &Question) -> MessageCreateParams {

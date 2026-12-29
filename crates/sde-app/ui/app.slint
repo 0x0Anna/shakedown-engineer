@@ -874,6 +874,17 @@ export component AppWindow inherits Window {
     in property <string> assistant-setup-name: ""; // empty while no setup is open
     in property <string> assistant-save-text: ""; // how the last save went
     in property <bool> assistant-save-failed: false;
+    in-out property <int> assistant-provider: 0;
+    in property <bool> assistant-is-local: false; // a server with an address
+    in-out property <string> assistant-address: "";
+    in property <[string]> assistant-models: [];
+    in-out property <int> assistant-model: -1;
+    in property <string> assistant-server-text: ""; // while or why there are no models
+    in property <string> assistant-destination: ""; // where a question goes
+    callback assistant-provider-chosen(int);
+    callback assistant-model-chosen(int);
+    callback assistant-address-entered(string);
+    callback assistant-models-listed(); // from the thread that waits for the list
     in-out property <string> assistant-question: "";
     in-out property <string> assistant-new-name: "";
     in-out property <bool> assistant-confirming: false; // asking before overwriting
@@ -2001,7 +2012,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 alignment: start;
                                 if root.chat.length == 0: Text {
-                                    text: "Ask about the run on the charts and the open setup. Say how the car felt: that counts as much as the numbers.\n\nThe answer comes from Claude. Asking sends your question, the analysis and the setup's values to Anthropic, on your own API account. The recording, your name and file names are not sent.";
+                                    text: "Ask about the run on the charts and the open setup. Say how the car felt: that counts as much as the numbers.\n\nAsking sends your question, the analysis and the setup's values to the model chosen below. The recording, your name and file names are not sent.";
                                     font-size: 11px;
                                     color: Theme.dim;
                                     wrap: word-wrap;
@@ -2029,7 +2040,7 @@ export component AppWindow inherits Window {
                                         indeterminate: true;
                                     }
                                     Text {
-                                        text: "Thinking. This can take a minute.";
+                                        text: root.assistant-is-local ? "Thinking. A local model can take some minutes." : "Thinking. This can take a minute.";
                                         font-size: 11px;
                                         color: Theme.dim;
                                         vertical-alignment: center;
@@ -2172,6 +2183,59 @@ export component AppWindow inherits Window {
                                     text: "Explain the findings";
                                     clicked => { root.assistant-asked("Explain what stands out in this run and what causes it."); }
                                 }
+                            }
+                            HorizontalLayout {
+                                height: 32px;
+                                spacing: 4px;
+                                ComboBox {
+                                    width: root.assistant-models.length > 0 ? 112px : root.assistant-width - 16px;
+                                    accessible-label: "Who answers";
+                                    enabled: !root.assistant-busy;
+                                    model: ["Claude", "OpenAI", "LM Studio", "llama.cpp"];
+                                    current-index <=> root.assistant-provider;
+                                    selected => { root.assistant-provider-chosen(self.current-index); }
+                                }
+                                if root.assistant-models.length > 0: ComboBox {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    accessible-label: "Model";
+                                    enabled: !root.assistant-busy;
+                                    model: root.assistant-models;
+                                    current-index <=> root.assistant-model;
+                                    selected => { root.assistant-model-chosen(self.current-index); }
+                                }
+                            }
+                            if root.assistant-is-local: HorizontalLayout {
+                                height: 32px;
+                                spacing: 4px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    accessible-label: "Server address";
+                                    enabled: !root.assistant-busy;
+                                    text <=> root.assistant-address;
+                                    accepted(address) => { root.assistant-address-entered(address); }
+                                }
+                                Button {
+                                    text: "Connect";
+                                    enabled: !root.assistant-busy;
+                                    clicked => { root.assistant-address-entered(root.assistant-address); }
+                                }
+                            }
+                            if root.assistant-server-text != "": Text {
+                                width: root.assistant-width - 16px;
+                                height: 28px; // two lines
+                                text: root.assistant-server-text;
+                                font-size: 11px;
+                                color: Theme.warning;
+                                wrap: word-wrap;
+                                overflow: elide;
+                            }
+                            Text {
+                                height: 14px;
+                                text: root.assistant-destination;
+                                font-size: 11px;
+                                color: Theme.dim;
+                                overflow: elide;
                             }
                             TextEdit {
                                 height: 64px;
