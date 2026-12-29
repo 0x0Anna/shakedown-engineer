@@ -138,7 +138,7 @@ pub fn analyse_tyres(
             let share = |part: [&[f64]; 2], mask: &dyn Fn(usize) -> bool| {
                 let part = timeline.mean(|i| part[0][i] + part[1][i], mask)?;
                 let total = timeline.mean(|i| fl[i] + fr[i] + rl[i] + rr[i], mask)?;
-                (total > 0.0).then(|| part / total)
+                (total > 0.0).then_some(part / total)
             };
             let on = |pedal: &Option<Vec<bool>>| {
                 let pedal = pedal.as_ref()?;
@@ -162,9 +162,9 @@ pub fn analyse_tyres(
                 front_share_throttle: on(&throttle),
                 front_lateral_transfer: relative(fl, fr),
                 rear_lateral_transfer: relative(rl, rr),
-                front_transfer_share: transfer(fl, fr)
-                    .zip(transfer(rl, rr))
-                    .and_then(|(front, rear)| (front + rear > 0.0).then(|| front / (front + rear))),
+                front_transfer_share: transfer(fl, fr).zip(transfer(rl, rr)).and_then(
+                    |(front, rear)| (front + rear > 0.0).then_some(front / (front + rear)),
+                ),
             })
         });
 

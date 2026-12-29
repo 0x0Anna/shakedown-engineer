@@ -160,7 +160,7 @@ pub fn analyse_brakes(
                     sum += d[i] * timeline.dt[i];
                     time += timeline.dt[i];
                 }
-                (time > 0.0).then(|| sum / time)
+                (time > 0.0).then_some(sum / time)
             });
             BrakeZone {
                 start_ms: s.start_ms,

@@ -182,7 +182,7 @@ pub fn analyse_attitude(
         pitch_deg: stats(&trace.pitch_deg)?,
         front_abs_roll_deg: front,
         rear_abs_roll_deg: rear,
-        front_roll_share: (front + rear > 0.0).then(|| front / (front + rear)),
+        front_roll_share: (front + rear > 0.0).then_some(front / (front + rear)),
         roll_gradient_deg_per_g: gradient(Role::LateralG, &trace.roll_deg),
         pitch_gradient_deg_per_g: gradient(Role::LongitudinalG, &trace.pitch_deg),
         front_height_change_mm: stats(&trace.front_height_mm)?,

@@ -136,7 +136,7 @@ impl Timeline {
                 time += self.dt[i];
             }
         }
-        (time > 0.0).then(|| sum / time)
+        (time > 0.0).then_some(sum / time)
     }
 
     pub fn stats(&self, values: &[f64], mask: impl Fn(usize) -> bool) -> Option<Stats> {
@@ -318,7 +318,7 @@ pub(crate) fn regression(
     let mean_y = timeline.mean(|i| y[i], usable)?;
     let var = timeline.mean(|i| (x[i] - mean_x).powi(2), usable)?;
     let cov = timeline.mean(|i| (x[i] - mean_x) * (y[i] - mean_y), usable)?;
-    (var > 1e-4).then(|| cov / var)
+    (var > 1e-4).then_some(cov / var)
 }
 
 /// `100 * part / whole`, or 0 when there is no whole.
