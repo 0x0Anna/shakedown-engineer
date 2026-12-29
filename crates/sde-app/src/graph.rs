@@ -885,96 +885,34 @@ pub fn default_dock_channels(session: &sde_core::Session) -> Vec<Vec<String>> {
     }
 }
 
-/// How the worksheet is arranging its docks. Mirrors `app.slint`'s
-/// `layout-mode` integer, which is what [`DockLayout::from_index`]
-/// converts — the markup keeps it as an int because it's plain UI state
-/// set by three toggle chips.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DockLayout {
-    /// One column, whether the rows have a fixed height or share the
-    /// window's ("Fit").
-    Stacked,
-    Grid,
-}
-
-impl DockLayout {
-    /// Anything unrecognized reads as [`Stacked`](DockLayout::Stacked),
-    /// which is the worksheet's default.
-    #[must_use]
-    pub fn from_index(index: i32) -> Self {
-        match index {
-            2 => Self::Grid,
-            _ => Self::Stacked,
-        }
-    }
-}
-
-/// Columns in the "Grid" layout mode. Must match the `GRID_COLUMNS` that
-/// `main.rs` precomputes each dock's `grid-row`/`grid-col` against.
-pub const DOCK_GRID_COLUMNS: usize = 2;
-
 /// Which dock index a drag that started on dock `source` and has moved
-/// `(dx, dy)` pixels is currently over, or `None` if it's over the source
-/// itself, over empty space, or outside the worksheet.
+/// `dy` pixels down is currently over, or `None` if it's over the source
+/// itself or beyond the first or last dock.
 ///
 /// Derived from the layout's own regular geometry rather than from hit
-/// testing in markup: every layout mode places docks on a fixed pitch, so
-/// the dragged panel's own `(cell_width, cell_height)` is enough to turn a
-/// pixel delta into a whole number of cells moved. That keeps the
-/// arithmetic here — pure and testable — instead of in `app.slint`, which
-/// is the same split the rest of the layout math already uses (see
-/// `DockData::grid-row`/`grid-col`).
+/// testing in markup: both layouts are one column of equally high docks, so
+/// the dragged panel's own `cell_height` turns a pixel delta into a whole
+/// number of docks moved. Rounding also gives the click/drag distinction for
+/// free: a drag too short to reach a neighbour lands back on `source`.
 ///
-/// Rounding to the nearest cell also gives the click/drag distinction for
-/// free: a drag too short to reach a neighbouring cell rounds to zero
-/// cells moved, lands back on `source`, and yields `None`.
-///
-/// Deliberately says nothing about *what* the drop does — the same target
-/// index feeds either [`reorder_docks`] (plain drag) or [`merge_docks`]
-/// (Ctrl held), which is exactly why a modifier can distinguish the two
-/// without needing a second, differently-shaped drop geometry.
+/// Says nothing about *what* the drop does: the same target index feeds
+/// either [`reorder_docks`] (plain drag) or [`merge_docks`] (Ctrl held).
 #[must_use]
 pub fn drag_drop_target(
-    layout: DockLayout,
     source: usize,
     dock_count: usize,
-    dx: f64,
     dy: f64,
-    cell_width: f64,
     cell_height: f64,
 ) -> Option<usize> {
-    if source >= dock_count || cell_width <= 0.0 || cell_height <= 0.0 {
+    if source >= dock_count || cell_height <= 0.0 {
         return None;
     }
-
     // The delta is bounded by the window size and the cell by the dock
     // size, so the quotient can't approach i64's range.
     #[allow(clippy::cast_possible_truncation)]
-    let steps = |delta: f64, cell: f64| (delta / cell).round() as i64;
-
-    let source_index = i64::try_from(source).ok()?;
-    let count = i64::try_from(dock_count).ok()?;
-    let columns = i64::try_from(DOCK_GRID_COLUMNS).ok()?;
-
-    let target = match layout {
-        DockLayout::Stacked => source_index + steps(dy, cell_height),
-        DockLayout::Grid => {
-            // A grid drag has to track both axes, and a sideways drag off
-            // either edge is *not* a wrap onto the neighbouring row — the
-            // user dragged into empty space, so nothing is targeted.
-            let column = source_index % columns + steps(dx, cell_width);
-            let row = source_index / columns + steps(dy, cell_height);
-            if column < 0 || column >= columns || row < 0 {
-                return None;
-            }
-            row * columns + column
-        }
-    };
-
-    if target == source_index || target < 0 || target >= count {
-        return None;
-    }
-    usize::try_from(target).ok()
+    let steps = (dy / cell_height).round() as i64;
+    let target = usize::try_from(i64::try_from(source).ok()? + steps).ok()?;
+    (target != source && target < dock_count).then_some(target)
 }
 
 /// Move dock `source` to position `target`, shifting the docks in between
@@ -1993,73 +1931,20 @@ mod tests {
     }
 
     #[test]
-    fn drag_drop_target_stacked_counts_whole_rows_moved() {
-        // 4 docks stacked, 160px rows, dragging dock 1.
-        let target = |dy| drag_drop_target(DockLayout::Stacked, 1, 4, 0.0, dy, 400.0, 160.0);
+    fn drag_drop_target_counts_whole_rows_moved() {
+        // 4 docks, 160px rows, dragging dock 1.
+        let target = |dy| drag_drop_target(1, 4, dy, 160.0);
         assert_eq!(target(160.0), Some(2));
         assert_eq!(target(-160.0), Some(0));
         assert_eq!(target(330.0), Some(3), "two rows down, plus a bit");
-        // Horizontal movement is meaningless in a single-column layout.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 1, 4, 900.0, 0.0, 400.0, 160.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_is_none_for_a_drag_too_short_to_leave_its_own_cell() {
         // This is what makes a plain click on the drag handle harmless.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 1, 4, 0.0, 3.0, 400.0, 160.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_clamps_to_the_docks_that_exist() {
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 2, 3, 0.0, 800.0, 400.0, 160.0),
-            None,
-            "dragging below the last dock targets nothing"
-        );
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 0, 3, 0.0, -800.0, 400.0, 160.0),
-            None,
-            "dragging above the first dock targets nothing"
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_grid_tracks_both_axes() {
-        // 5 docks in a 2-wide grid (rows 0,1,2), 300x200 cells, dragging
-        // dock 1 (row 0, col 1).
-        let target = |dx, dy| drag_drop_target(DockLayout::Grid, 1, 5, dx, dy, 300.0, 200.0);
-        assert_eq!(target(-300.0, 0.0), Some(0));
-        assert_eq!(target(0.0, 200.0), Some(3));
-        assert_eq!(target(-300.0, 400.0), Some(4));
-    }
-
-    #[test]
-    fn drag_drop_target_grid_does_not_wrap_off_the_edge_onto_another_row() {
-        // Dock 1 is in the right-hand column; dragging further right is
-        // empty space, not dock 2 (which is the *next row's* left cell).
-        assert_eq!(
-            drag_drop_target(DockLayout::Grid, 1, 5, 300.0, 0.0, 300.0, 200.0),
-            None
-        );
-        assert_eq!(
-            drag_drop_target(DockLayout::Grid, 0, 5, -300.0, 0.0, 300.0, 200.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_rejects_a_degenerate_cell_size() {
+        assert_eq!(target(3.0), None);
+        // Beyond the first and last dock there is nothing.
+        assert_eq!(target(800.0), None);
+        assert_eq!(target(-800.0), None);
         // Before the first layout pass a dock can report zero size.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 0, 3, 0.0, 100.0, 0.0, 0.0),
-            None
-        );
+        assert_eq!(drag_drop_target(0, 3, 100.0, 0.0), None);
+        assert_eq!(drag_drop_target(3, 3, -160.0, 160.0), None);
     }
 
     /// Three single-channel docks, for the reorder/merge tests below.
@@ -2197,14 +2082,6 @@ mod tests {
         assert!(!remove_channel_from_dock(&mut docks, 0, "Brake"));
         assert!(!remove_channel_from_dock(&mut docks, 5, "Speed"));
         assert_eq!(docks, before);
-    }
-
-    #[test]
-    fn dock_layout_from_index_maps_the_slint_layout_mode_ints() {
-        assert_eq!(DockLayout::from_index(0), DockLayout::Stacked);
-        assert_eq!(DockLayout::from_index(1), DockLayout::Stacked);
-        assert_eq!(DockLayout::from_index(2), DockLayout::Grid);
-        assert_eq!(DockLayout::from_index(-1), DockLayout::Stacked);
     }
 
     /// End-to-end sanity check against the real synthetic fixture used by

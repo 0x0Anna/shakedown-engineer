@@ -193,12 +193,6 @@ const SCROLL_GESTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_mi
 
 const VIEW_WIDTH: f64 = 1000.0;
 const VIEW_HEIGHT: f64 = 1000.0;
-/// Fixed column count for the "Grid" worksheet layout (see `app.slint`'s
-/// `DockData.grid-col`/`grid-row`). Derived from `graph`'s copy rather
-/// than spelled out twice, since `graph::drag_drop_target` has to assume
-/// the exact same grid pitch to work out drop targets in that layout.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-const GRID_COLUMNS: i32 = graph::DOCK_GRID_COLUMNS as i32;
 
 /// Number of y-axis gridlines drawn on a single-channel dock.
 const GRIDLINE_COUNT: usize = 4;
@@ -621,11 +615,10 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let window_weak = window.as_weak();
         let state = state.clone();
-        window.on_dock_drag_moved(move |index, dx, dy, cell_width, cell_height, ctrl_held| {
+        window.on_dock_drag_moved(move |index, dy, cell_height, ctrl_held| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let layout = graph::DockLayout::from_index(window.get_layout_mode());
             let mut state_mut = state.borrow_mut();
             // A `moved` can arrive without a preceding `down` having been
             // recorded (a press that started before the dock existed);
@@ -635,12 +628,9 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             state_mut.dock_drag_source = Some(source);
             state_mut.dock_drag_target = graph::drag_drop_target(
-                layout,
                 source,
                 state_mut.dock_channels.len(),
-                f64::from(dx),
                 f64::from(dy),
-                f64::from(cell_width),
                 f64::from(cell_height),
             );
             state_mut.dock_drag_merges = ctrl_held;
@@ -1866,13 +1856,7 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     // advances outside comparison mode — see above.
     let mut worksheet_color_index = 0usize;
 
-    for (i, group) in state.dock_channels.iter().enumerate() {
-        // Fixed `GRID_COLUMNS`-wide grid position for the "Grid" layout
-        // mode; ignored by the other layout modes. Computed here so
-        // `app.slint` never needs modulo/division inside markup.
-        #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-        let (grid_row, grid_col) = ((i as i32) / GRID_COLUMNS, (i as i32) % GRID_COLUMNS);
-
+    for group in &state.dock_channels {
         let mut series: Vec<SeriesData> = Vec::new();
         // One entry per channel in `group` (not per trace — see `label`
         // below), only populated when the dock overlays more than one
@@ -1995,8 +1979,6 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_height: VIEW_HEIGHT as f32,
                 has_data: true,
                 status_text: String::new().into(),
-                grid_row,
-                grid_col,
                 gridlines: slint::ModelRc::new(slint::VecModel::from(gridlines)),
                 latest_value_text: latest_value_text.into(),
             });
@@ -2011,8 +1993,6 @@ fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_height: VIEW_HEIGHT as f32,
                 has_data: false,
                 status_text: "No samples in this range.".into(),
-                grid_row,
-                grid_col,
                 gridlines: slint::ModelRc::new(slint::VecModel::from(Vec::<GridlineData>::new())),
                 latest_value_text: String::new().into(),
             });
