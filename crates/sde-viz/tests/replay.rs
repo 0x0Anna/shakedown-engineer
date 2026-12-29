@@ -8,6 +8,7 @@ use sde_analysis::{AnalysisConfig, BaselineSource, Unit};
 use sde_core::{Channel, KeyChannelMap, Session};
 use sde_gis::Viewport;
 use sde_viz::draw::{self, Axle, Part};
+use sde_viz::scope::ForceSource;
 use sde_viz::{CamberSource, Replay, YawSource};
 
 const RADIUS: f64 = 50.0;
@@ -173,6 +174,124 @@ fn drawings_lean_dive_and_steer_the_right_way() {
             }
         }
     }
+}
+
+#[test]
+fn the_body_never_sinks_into_the_ground() {
+    let mut s = run();
+    // Level at 150 mm. The nose goes onto its bump stops, then beyond.
+    for (name, change) in [("FL", 170.0), ("FR", 165.0), ("RL", 5.0), ("RR", 25.0)] {
+        let name = format!("suspension_travel_{name}");
+        let travel = channel(&name, "mm", move |s| {
+            150.0 + change * f64::from(u8::from(s > 2.0)) * if s > 12.0 { 1.6 } else { 1.0 }
+        });
+        s.channels.insert(name, travel);
+    }
+    let r = replay(&s);
+    for time in [7000.0, 15_000.0] {
+        let pose = r.pose(0, time);
+        for drawing in [
+            draw::side(&pose, r.geometry()).unwrap(),
+            draw::axle(&pose, r.geometry(), Axle::Front).unwrap(),
+            draw::axle(&pose, r.geometry(), Axle::Rear).unwrap(),
+        ] {
+            let ground = part(&drawing, Part::Ground)[0].1;
+            let lowest = part(&drawing, Part::Body)
+                .iter()
+                .fold(0.0, |low: f64, p| low.max(p.1));
+            assert!(lowest <= ground - 29.9, "{time}: {lowest} of {ground}");
+        }
+    }
+}
+
+#[test]
+fn the_scope_shows_a_left_turn_on_the_left() {
+    let mut s = run();
+    // Without recorded g it comes from the bend: v squared over r.
+    let speed = TAU * RADIUS / LAP_S;
+    let expected = -speed * speed / RADIUS / 9.806_65;
+    let r = replay(&s);
+    let scope = r.scope().unwrap();
+    assert_eq!(scope.lateral, ForceSource::Estimated);
+    let force = scope.at(10_000.0).unwrap();
+    assert!((force.right_g - expected).abs() < 0.05, "{force:?}");
+    assert!(force.forward_g.abs() < 0.01);
+
+    // Recorded: AC Rally's lateral g is positive to the left, and any other
+    // log's sign is read from the bends.
+    let turning = |s: f64| 0.8 * f64::from(u8::from(s > 2.0));
+    for (lateral, longitudinal, sign) in [
+        ("g_force_x", "g_force_z", 1.0),
+        ("LatAccel", "LongAccel", 1.0),
+        ("LatAccel", "LongAccel", -1.0),
+    ] {
+        s.channels.retain(|name, _| !name.contains("Accel"));
+        for c in [
+            channel(lateral, "g", move |s| sign * turning(s)),
+            channel(longitudinal, "g", move |s| -turning(s) / 2.0),
+        ] {
+            s.channels.insert(c.name.clone(), c);
+        }
+        let r = replay(&s);
+        s.channels.remove("g_force_x");
+        s.channels.remove("g_force_z");
+        let scope = r.scope().unwrap();
+        assert_eq!(scope.longitudinal, ForceSource::Recorded);
+        assert!(scope.sides_known);
+        let force = scope.at(10_000.0).unwrap();
+        assert!(
+            (force.right_g + 0.8).abs() < 1e-9,
+            "{lateral} {sign}: {force:?}"
+        );
+        assert!((force.forward_g + 0.4).abs() < 1e-9);
+        // Left and braking: left of and below the middle.
+        let dot = points(&scope.dot(10_000.0));
+        assert!(dot.iter().all(|p| p.0 < 100.0 && p.1 > 100.0));
+        assert!(!scope.tail(10_000.0).is_empty() && scope.dot(60_000.0).is_empty());
+    }
+}
+
+#[test]
+fn a_crash_stays_on_the_scope_without_shrinking_the_rest() {
+    let mut s = run();
+    for (name, value) in [("g_force_x", 0.3), ("g_force_z", -0.7)] {
+        let c = channel(name, "g", move |s| {
+            if (9.0..9.1).contains(&s) {
+                40.0 * value
+            } else {
+                value
+            }
+        });
+        s.channels.insert(name.into(), c);
+    }
+    let r = replay(&s);
+    let scope = r.scope().unwrap();
+    assert_eq!(scope.full_scale_g, 1.0);
+    assert!(scope.at(9050.0).unwrap().total_g() > 10.0);
+    for commands in [
+        scope.cloud((0.0, 22_000.0)),
+        scope.tail(9500.0),
+        scope.dot(9050.0),
+    ] {
+        assert!(!commands.is_empty());
+        for (x, y) in points(&commands) {
+            assert!((0.0..=200.0).contains(&x) && (0.0..=200.0).contains(&y));
+        }
+    }
+}
+
+#[test]
+fn the_marker_turns_with_the_map() {
+    let r = replay(&run());
+    let path = r.path(0).unwrap();
+    let mut view = Viewport::fit(path.bounds(), 200.0, 200.0, 10.0);
+    view.rotation = -FRAC_PI_2;
+    // Heading up the map at a quarter, so to the right of a map turned clockwise.
+    let pose = r.pose(0, 7000.0);
+    let at = pose.position.unwrap();
+    let centre = view.to_screen(at.x, at.y);
+    let tip = points(&draw::marker(&pose, &view, 20.0).unwrap())[0];
+    assert!((tip.0 - centre.0 - 10.0).abs() < 0.2 && (tip.1 - centre.1).abs() < 0.2);
 }
 
 #[test]

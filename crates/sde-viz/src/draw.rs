@@ -1,9 +1,10 @@
 //! Simple outlines of a [`CarPose`] as SVG path commands.
 //!
 //! The car is a generic hatchback on the configured track width and
-//! wheelbase, not a model of the real one. Body movement is a few degrees at
-//! most, so the side and axle views show it, and camber, [`EXAGGERATION`] times larger;
-//! say so next to the drawing.
+//! wheelbase, not a model of the real one. Roll, pitch and camber are a few
+//! degrees at most, so the side and axle views show them up to
+//! [`EXAGGERATION`] times larger; say so next to the drawing. Suspension
+//! travel is to scale: enlarged, a compressed car would sink into the ground.
 
 use sde_analysis::{Corner, GeometryConfig, PerCorner};
 use sde_gis::{svg_path_commands, Viewport};
@@ -11,7 +12,8 @@ use sde_gis::{svg_path_commands, Viewport};
 use crate::suspension::{ARM_PIVOT, BALL_JOINT, STRUT_TOP};
 use crate::CarPose;
 
-/// How much larger than life suspension movement and camber are drawn.
+/// How much larger than life roll, pitch and camber are drawn. Roll and pitch
+/// less so where the body would touch the ground.
 pub const EXAGGERATION: f64 = 3.0;
 /// Front wheel angle drawn for full lock. Illustrative: no log has the angle
 /// of the road wheels.
@@ -24,6 +26,8 @@ const MARGIN_MM: f64 = 120.0;
 const OVERHANG_MM: f64 = 750.0;
 const ARCH_RADIUS_MM: f64 = 400.0;
 const SILL_MM: f64 = 260.0;
+/// The body is never drawn lower than this.
+const CLEARANCE_MM: f64 = 30.0;
 /// Room above the roof for a body rising off its wheels.
 const VIEW_HEIGHT_MM: f64 = 1950.0;
 
@@ -84,12 +88,12 @@ fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> Points {
     closed(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
 }
 
-fn circle(x: f64, y: f64, radius: f64) -> Points {
+pub(crate) fn circle(x: f64, y: f64, radius: f64) -> Points {
     let point = |i: i32| {
-        let (sin, cos) = f64::from(i * 15).to_radians().sin_cos();
+        let (sin, cos) = f64::from(i * 6).to_radians().sin_cos();
         (x + radius * cos, y + radius * sin)
     };
-    (0..=24).map(point).collect()
+    (0..=60).map(point).collect()
 }
 
 /// `points` turned clockwise (as seen on screen) about `(x, y)`.
@@ -211,14 +215,32 @@ fn strut(a: (f64, f64), b: (f64, f64)) -> Points {
 }
 
 /// Where a point of the body goes when it stands on two wheels with the
-/// given compression in mm: a straight line through both keeps it rigid.
-/// Takes `(x, height)` when level and gives screen coordinates.
-fn body_on(wheels: [f64; 2], compression: [f64; 2]) -> impl Fn((f64, f64)) -> (f64, f64) {
-    move |(x, height)| {
-        let share = (x - wheels[0]) / (wheels[1] - wheels[0]);
-        let down = compression[0] + (compression[1] - compression[0]) * share;
-        (x, GROUND_MM - height + EXAGGERATION * down)
-    }
+/// given compression in mm. It sinks by their average, to scale, and leans by
+/// their difference, enlarged as far as `outline` stays above the ground.
+/// A straight line through both wheels keeps it rigid. Takes `(x, height)`
+/// when level, as `outline` is given, and gives screen coordinates.
+fn body_on(
+    wheels: [f64; 2],
+    compression: [f64; 2],
+    outline: &[(f64, f64)],
+) -> impl Fn((f64, f64)) -> (f64, f64) {
+    let middle = mean(wheels[0], wheels[1]);
+    let sunk = mean(compression[0], compression[1]);
+    let slope = (compression[1] - compression[0]) / (wheels[1] - wheels[0]);
+    let lean = outline
+        .iter()
+        .map(|&(x, height)| (height - sunk - CLEARANCE_MM, slope * (x - middle)))
+        .filter(|&(_, drop)| drop > 0.0)
+        .map(|(room, drop)| room / drop)
+        .fold(EXAGGERATION, f64::min)
+        .max(1.0);
+    let height_at = move |x: f64, height: f64| height - sunk - lean * slope * (x - middle);
+    // On its bump stops the car can be lower than this generic body allows.
+    let lift = outline
+        .iter()
+        .map(|&(x, height)| CLEARANCE_MM - height_at(x, height))
+        .fold(0.0, f64::max);
+    move |(x, height)| (x, GROUND_MM - height_at(x, height) - lift)
 }
 
 const GROUND_MM: f64 = VIEW_HEIGHT_MM - MARGIN_MM;
@@ -235,8 +257,6 @@ pub fn side(pose: &CarPose, geometry: &GeometryConfig) -> Option<Drawing> {
     let rear = MARGIN_MM + OVERHANG_MM;
     let front = rear + geometry.wheelbase_mm;
     let along = |share: f64| rear + share * geometry.wheelbase_mm;
-    let place = body_on([rear, front], [mean(rl, rr), mean(fl, fr)]);
-    let outline = |points: &[(f64, f64)]| closed(points.iter().map(|p| place(*p)).collect());
     // Over the wheel from front to back, so travel shows as a closing gap.
     let arch = |x: f64| {
         (0..=12).map(move |i| {
@@ -266,6 +286,8 @@ pub fn side(pose: &CarPose, geometry: &GeometryConfig) -> Option<Drawing> {
         (rear + ARCH_RADIUS_MM, SILL_MM),
     ]);
     body.extend(arch(rear));
+    let place = body_on([rear, front], [mean(rl, rr), mean(fl, fr)], &body);
+    let outline = |points: &[(f64, f64)]| closed(points.iter().map(|p| place(*p)).collect());
     let pillar = along(0.3);
     let rear_glass = [
         (rear - 430.0, 1010.0),
@@ -323,23 +345,14 @@ pub fn axle(pose: &CarPose, geometry: &GeometryConfig, axle: Axle) -> Option<Dra
     let wheels = [middle - track / 2.0, middle + track / 2.0];
     let compression = [left, right].map(|c| *travel.change_mm.get(c));
     let camber = [left, right].map(|c| pose.camber.map_or(0.0, |v| *v.deg.get(c)));
-    let place = body_on(wheels, compression);
     let half = track / 2.0 + 90.0;
+    // Narrow between the wheels and wide above them, so both stay visible.
+    let inner = track / 2.0 - WHEEL_WIDTH_MM / 2.0 - 60.0;
     let mirrored = |right: &[(f64, f64)]| -> Points {
         let left = right.iter().rev().map(|&(x, z)| (-x, z));
         let all = right.iter().copied().chain(left);
-        closed(all.map(|(x, z)| place((middle + x, z))).collect())
+        all.map(|(x, z)| (middle + x, z)).collect()
     };
-
-    let width = 2.0 * middle;
-    let mut drawing = Drawing {
-        width,
-        height: VIEW_HEIGHT_MM,
-        shapes: Vec::new(),
-    };
-    drawing.add(Part::Ground, &[vec![(0.0, GROUND_MM), (width, GROUND_MM)]]);
-    // Narrow between the wheels and wide above them, so both stay visible.
-    let inner = track / 2.0 - WHEEL_WIDTH_MM / 2.0 - 60.0;
     let body = mirrored(&[
         (inner, SILL_MM),
         (inner, WHEEL_RADIUS_MM + ARCH_RADIUS_MM),
@@ -348,9 +361,19 @@ pub fn axle(pose: &CarPose, geometry: &GeometryConfig, axle: Axle) -> Option<Dra
         (half * 0.9, 1010.0),
         (half * 0.68, 1450.0),
     ]);
-    drawing.add(Part::Body, &[body]);
     let window = mirrored(&[(half * 0.78, 1020.0), (half * 0.6, 1360.0)]);
-    drawing.add(Part::Window, &[window]);
+    let place = body_on(wheels, compression, &body);
+    let placed = |points: Points| closed(points.into_iter().map(&place).collect());
+
+    let width = 2.0 * middle;
+    let mut drawing = Drawing {
+        width,
+        height: VIEW_HEIGHT_MM,
+        shapes: Vec::new(),
+    };
+    drawing.add(Part::Ground, &[vec![(0.0, GROUND_MM), (width, GROUND_MM)]]);
+    drawing.add(Part::Body, &[placed(body)]);
+    drawing.add(Part::Window, &[placed(window)]);
 
     // Outwards on screen, for the left and the right wheel.
     let sides = [(0, -1.0), (1, 1.0)];
@@ -395,7 +418,7 @@ pub fn marker(pose: &CarPose, view: &Viewport, size_px: f64) -> Option<String> {
                 (x - r, y + 0.6 * r),
             ];
             // Yaw is counter-clockwise on the map; `turned` is clockwise.
-            turned(closed(arrow), x, y, -yaw.rad)
+            turned(closed(arrow), x, y, -yaw.rad - view.rotation)
         }
         None => circle(x, y, size_px / 3.0),
     };

@@ -1,3 +1,4 @@
+use crate::scope::Scope;
 use crate::suspension::camber_change_deg;
 use sde_analysis::{
     attitude_trace, AnalysisConfig, AnalysisError, AttitudeTrace, BaselineSource, Corner,
@@ -108,6 +109,7 @@ pub struct Replay {
     /// Recorded camber, once a game provides it.
     camber: Option<PerCorner<Signal>>,
     geometry: GeometryConfig,
+    scope: Option<Scope>,
 }
 
 impl Replay {
@@ -131,6 +133,7 @@ impl Replay {
             steering,
             suspension: Suspension::new(session, &resolver, config),
             geometry: config.geometry.clone(),
+            scope: Scope::new(session, &paths.iter().flatten().collect::<Vec<_>>(), config),
             paths,
         }
     }
@@ -157,6 +160,12 @@ impl Replay {
     #[must_use]
     pub const fn geometry(&self) -> &GeometryConfig {
         &self.geometry
+    }
+
+    /// Lateral and longitudinal g, if recorded or possible to work out.
+    #[must_use]
+    pub const fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
     }
 
     /// What counts as level, or why there is no suspension data.
@@ -306,7 +315,7 @@ fn within(t: f64, first: f64, last: f64) -> Option<f64> {
 
 /// Linear interpolation that leaves holes in the recording empty. `times`
 /// strictly increase.
-fn sample(times: &[f64], values: &[f64], t: f64) -> Option<f64> {
+pub(crate) fn sample(times: &[f64], values: &[f64], t: f64) -> Option<f64> {
     let t = within(t, *times.first()?, *times.last()?)?;
     let after = times.partition_point(|&x| x <= t);
     let before = after.checked_sub(1)?;
@@ -341,16 +350,25 @@ fn right_factor<'a>(signal: &Signal, paths: impl Iterator<Item = &'a TrackPath>)
     }
     // Otherwise let the bends tell. Counter-steering disagrees with them, but
     // only for part of a run.
-    let (mut covariance, mut steer2, mut bend2) = (0.0, 0.0, 0.0);
+    bend_sign(signal, paths).map(|sign| sign / lock)
+}
+
+/// 1 if `signal` is positive in right turns, -1 if in left turns, `None` if
+/// it does not follow the bends.
+pub(crate) fn bend_sign<'a>(
+    signal: &Signal,
+    paths: impl Iterator<Item = &'a TrackPath>,
+) -> Option<f64> {
+    let (mut covariance, mut signal2, mut bend2) = (0.0, 0.0, 0.0);
     for point in paths.flat_map(|p| &p.points) {
-        if let Some(steer) = sample(&signal.timecodes, &signal.values, point.time_ms) {
-            covariance -= steer * point.curvature; // curvature is positive to the left
-            steer2 += steer * steer;
+        if let Some(value) = sample(&signal.timecodes, &signal.values, point.time_ms) {
+            covariance -= value * point.curvature; // curvature is positive to the left
+            signal2 += value * value;
             bend2 += point.curvature * point.curvature;
         }
     }
-    let correlation = covariance / (steer2 * bend2).sqrt();
-    (correlation.abs() > 0.3).then(|| correlation.signum() / lock)
+    let correlation = covariance / (signal2 * bend2).sqrt();
+    (correlation.abs() > 0.3).then(|| correlation.signum())
 }
 
 #[cfg(test)]

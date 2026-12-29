@@ -33,14 +33,6 @@ export struct GridlineData {
     label: string,
 }
 
-// Points and reference circle for a g-g friction circle dock (see
-// `graph::build_gg_scatter_plot`) — an alternative to `series` for a
-// `DockData` whose `kind` is `1`.
-export struct GgCircleData {
-    trace-commands: string,
-    reference-commands: string,
-}
-
 // One outline of the car view (see `sde_viz::draw`), already coloured.
 export struct ShapeData {
     commands: string,
@@ -72,8 +64,7 @@ export struct DockData {
     // One series per (channel, lap) combination in the dock: normally
     // just one channel x one lap/"All"; more when comparing laps and/or
     // overlaying multiple channels in one dock (see
-    // `graph::build_lap_comparison_plot`). Only meaningful when `kind ==
-    // 0`; empty for a g-g circle dock, which renders `gg-circle` instead.
+    // `graph::build_lap_comparison_plot`).
     series: [SeriesData],
     // One entry per distinct channel plotted in this dock, in the same
     // color a channel's traces use — only populated when the dock
@@ -98,11 +89,6 @@ export struct DockData {
     // Overridden live by the drag-cursor readout (`cursor-value`) while
     // dragging.
     latest-value-text: string,
-    // What this dock renders: `0` = the normal time-series line graph
-    // (`series`), `1` = a g-g friction circle scatter (`gg-circle`). See
-    // `graph::DockKind`.
-    kind: int,
-    gg-circle: GgCircleData,
 }
 
 // One line in the setup panel: either a group header or a value/diff row.
@@ -366,12 +352,7 @@ component DockPanel {
                 color: gray;
             }
 
-            // A g-g friction circle (`kind == 1`) has no meaningful shared
-            // linear cursor fraction to drag or scroll-zoom, so the whole
-            // interactive touch area/cursor-line/scroll-zoom setup below
-            // is simply absent for that branch rather than repurposed —
-            // see `graph::DockKind`'s doc comment.
-            if root.dock.kind == 0: Rectangle {
+            Rectangle {
                 x: 0px;
                 y: 0px;
                 width: 100%;
@@ -481,43 +462,6 @@ component DockPanel {
                 }
             }
 
-            // The g-g circle's own rendering: unlike the time-series
-            // branch above, this needs `fit: contain` (not `fill`) — the
-            // viewbox's square aspect ratio must be preserved here, or a
-            // wide dock would stretch the circle into an ellipse and
-            // silently misrepresent how much grip is actually being used.
-            if root.dock.kind == 1: Rectangle {
-                x: 0px;
-                y: 0px;
-                width: 100%;
-                height: 100%;
-
-                Path {
-                    x: 0px;
-                    y: 0px;
-                    width: 100%;
-                    height: 100%;
-                    commands: root.dock.gg-circle.reference-commands;
-                    stroke: #555a66;
-                    stroke-width: 1px;
-                    viewbox-width: root.dock.view-width;
-                    viewbox-height: root.dock.view-height;
-                    fit: contain;
-                }
-                Path {
-                    x: 0px;
-                    y: 0px;
-                    width: 100%;
-                    height: 100%;
-                    commands: root.dock.gg-circle.trace-commands;
-                    stroke: #4ea1ff;
-                    stroke-width: 1.5px;
-                    viewbox-width: root.dock.view-width;
-                    viewbox-height: root.dock.view-height;
-                    fit: contain;
-                }
-            }
-
             // Close button, as a translucent overlay on the graph itself
             // rather than a full row in the header — reclaims the
             // vertical space a dedicated header button/row cost, and
@@ -561,11 +505,6 @@ export component AppWindow inherits Window {
     // -- state provided by Rust --
     in property <string> window-title: "sde-app — No file loaded";
     in property <string> status-text: "Open a .ld, .ibt, .tsv or .csv telemetry log to begin. AC Rally setups (.sav) and RBR setups (.lsp) open from the Setup panel.";
-    // Feedback for the "Add g-g circle dock" button specifically — kept
-    // separate from `status-text` (which is only ever shown once the
-    // worksheet is fully empty, `docks.length == 0`) so a resolution
-    // failure is still visible when other docks already exist.
-    in property <string> gg-circle-status-text: "";
     in property <bool> cursor-visible: false;
     in property <float> cursor-fraction: 0; // 0..1 across the plotted x range
     in property <string> cursor-time-text: "";
@@ -615,6 +554,12 @@ export component AppWindow inherits Window {
     in property <[string]> car-wheel-texts: []; // FL, FR, RL, RR; empty without suspension travel
     in property <string> car-state-text: "";
     in property <string> car-note-text: "";
+    in property <bool> scope-visible: false; // the log has, or allows, lateral and longitudinal g
+    in property <CarDrawingData> scope-back; // rings, and everything on the graphs
+    in property <CarDrawingData> scope-car; // the car at the cursor, with a tail
+    in property <string> scope-scale-text: ""; // g at the rim
+    in property <string> scope-text: "";
+    in property <string> scope-note-text: "";
     // Header-drag state, both indices into `docks` and both -1 when idle:
     // the dock being dragged, and the dock a release would merge it into
     // (computed in Rust by `graph::drag_drop_target`).
@@ -642,7 +587,6 @@ export component AppWindow inherits Window {
     callback channel-overlay-toggled(string); // toggles a channel in/out of the overlay queue
     callback overlay-add-requested(); // create one new dock overlaying the queued channels
     callback overlay-cleared(); // empty the overlay queue without creating a dock
-    callback gg-circle-add-requested(); // create a new g-g friction circle dock, auto-resolving its channels
     callback lap-selected(int); // index into lap-labels
     callback compare-lap-toggled(int); // index into compare-lap-labels
     callback compare-cleared(); // exit comparison mode entirely, back to the plain lap dropdown
@@ -1056,17 +1000,6 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                Button {
-                    text: "Add g-g circle dock";
-                    clicked => { root.gg-circle-add-requested(); }
-                }
-                if root.gg-circle-status-text != "": Text {
-                    text: root.gg-circle-status-text;
-                    font-size: 11px;
-                    color: #e6a44a;
-                    wrap: word-wrap;
-                }
-
                 Text {
                     text: "Math channel";
                     font-size: 12px;
@@ -1113,11 +1046,23 @@ export component AppWindow inherits Window {
                 spacing: 8px;
                 vertical-stretch: 1;
 
-                if root.docks.length == 0: Text {
-                    text: root.status-text;
-                    font-size: 13px;
-                    color: gray;
-                    wrap: word-wrap;
+                // In a Rectangle, so that a long text in a narrow column does
+                // not make the window taller.
+                if root.docks.length == 0: Rectangle {
+                    min-width: 120px;
+                    vertical-stretch: 1;
+                    clip: true;
+                    Text {
+                        x: 0px;
+                        y: 0px;
+                        width: 100%;
+                        height: 100%;
+                        text: root.status-text;
+                        font-size: 13px;
+                        color: gray;
+                        wrap: word-wrap;
+                        overflow: elide;
+                    }
                 }
 
                 if root.docks.length > 0 && root.layout-mode == 0: ListView {
@@ -1377,6 +1322,58 @@ export component AppWindow inherits Window {
                         CarDrawing {
                             height: 110px;
                             drawing: root.car-side;
+                        }
+                        // g-g scope. Collapsed rather than wrapped in `if`,
+                        // for the reasons given at the setup panel below.
+                        Rectangle {
+                            height: root.scope-visible ? 216px : 0px;
+                            visible: root.scope-visible;
+                            clip: true;
+                            Rectangle {
+                                x: 0px;
+                                y: 8px;
+                                width: 204px;
+                                height: 204px;
+                                background: #1b1e26;
+                                border-radius: 4px;
+                                CarDrawing {
+                                    width: 100%;
+                                    height: 100%;
+                                    drawing: root.scope-back;
+                                }
+                                CarDrawing {
+                                    width: 100%;
+                                    height: 100%;
+                                    drawing: root.scope-car;
+                                }
+                                Text {
+                                    x: parent.width - self.width - 5px;
+                                    y: 3px;
+                                    text: root.scope-scale-text;
+                                    font-size: 10px;
+                                    color: gray;
+                                }
+                            }
+                            Text {
+                                x: 214px;
+                                y: 8px;
+                                width: 126px;
+                                height: 124px;
+                                text: root.scope-text;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                x: 214px;
+                                y: 136px;
+                                width: 126px;
+                                height: 76px;
+                                text: root.scope-note-text;
+                                font-size: 10px;
+                                color: gray;
+                                wrap: word-wrap;
+                                vertical-alignment: bottom;
+                            }
                         }
                         Text {
                             text: root.car-note-text;

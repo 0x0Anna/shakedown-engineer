@@ -15,6 +15,21 @@ pub struct Bounds {
 }
 
 impl Bounds {
+    fn of(points: impl Iterator<Item = (f64, f64)>) -> Self {
+        let nothing = Self {
+            min_x: f64::INFINITY,
+            min_y: f64::INFINITY,
+            max_x: f64::NEG_INFINITY,
+            max_y: f64::NEG_INFINITY,
+        };
+        points.fold(nothing, |b, (x, y)| Self {
+            min_x: b.min_x.min(x),
+            min_y: b.min_y.min(y),
+            max_x: b.max_x.max(x),
+            max_y: b.max_y.max(y),
+        })
+    }
+
     /// The smallest bounds covering both, for showing two runs on one map.
     #[must_use]
     pub fn union(self, other: Self) -> Self {
@@ -38,6 +53,13 @@ pub struct Viewport {
     /// Map position shown in the middle of the screen.
     pub center_x: f64,
     pub center_y: f64,
+    /// Radians the map is turned counter-clockwise on the screen.
+    pub rotation: f64,
+}
+
+fn turned(x: f64, y: f64, rad: f64) -> (f64, f64) {
+    let (sin, cos) = rad.sin_cos();
+    (x * cos - y * sin, x * sin + y * cos)
 }
 
 /// Limits that keep zooming within what `f64` and a screen can show.
@@ -61,23 +83,45 @@ impl Viewport {
                 .clamp(MIN_SCALE, MAX_SCALE),
             center_x: 0.5 * (bounds.min_x + bounds.max_x),
             center_y: 0.5 * (bounds.min_y + bounds.max_y),
+            rotation: 0.0,
         }
+    }
+
+    /// [`Viewport::fit`] for `paths` with the map turned by `rotation`.
+    /// `None` without any points.
+    #[must_use]
+    pub fn fit_turned<'a>(
+        paths: impl Iterator<Item = &'a TrackPath>,
+        rotation: f64,
+        width: f64,
+        height: f64,
+        padding: f64,
+    ) -> Option<Self> {
+        let points = paths.flat_map(|p| &p.points);
+        let bounds = Bounds::of(points.map(|p| turned(p.x, p.y, rotation)));
+        let mut view = Self::fit(bounds, width, height, padding);
+        (view.center_x, view.center_y) = turned(view.center_x, view.center_y, -rotation);
+        view.rotation = rotation;
+        bounds.min_x.is_finite().then_some(view)
     }
 
     #[must_use]
     pub fn to_screen(&self, x: f64, y: f64) -> (f64, f64) {
+        let (x, y) = turned(x - self.center_x, y - self.center_y, self.rotation);
         (
-            0.5 * self.width + (x - self.center_x) * self.scale,
-            0.5 * self.height - (y - self.center_y) * self.scale,
+            0.5 * self.width + x * self.scale,
+            0.5 * self.height - y * self.scale,
         )
     }
 
     #[must_use]
     pub fn to_map(&self, screen_x: f64, screen_y: f64) -> (f64, f64) {
-        (
-            self.center_x + (screen_x - 0.5 * self.width) / self.scale,
-            self.center_y - (screen_y - 0.5 * self.height) / self.scale,
-        )
+        let (x, y) = turned(
+            (screen_x - 0.5 * self.width) / self.scale,
+            (0.5 * self.height - screen_y) / self.scale,
+            -self.rotation,
+        );
+        (self.center_x + x, self.center_y + y)
     }
 
     /// Zoom by `factor` (above 1 zooms in), keeping what is under the given
@@ -98,8 +142,9 @@ impl Viewport {
     /// Drag the map by this many pixels.
     #[must_use]
     pub fn panned(mut self, dx: f64, dy: f64) -> Self {
-        self.center_x -= dx / self.scale;
-        self.center_y += dy / self.scale;
+        let (x, y) = turned(dx / self.scale, -dy / self.scale, -self.rotation);
+        self.center_x -= x;
+        self.center_y -= y;
         self
     }
 }
@@ -119,19 +164,20 @@ pub struct NearestPoint {
 impl TrackPath {
     #[must_use]
     pub fn bounds(&self) -> Bounds {
-        let mut b = Bounds {
-            min_x: f64::INFINITY,
-            min_y: f64::INFINITY,
-            max_x: f64::NEG_INFINITY,
-            max_y: f64::NEG_INFINITY,
-        };
-        for p in &self.points {
-            b.min_x = b.min_x.min(p.x);
-            b.max_x = b.max_x.max(p.x);
-            b.min_y = b.min_y.min(p.y);
-            b.max_y = b.max_y.max(p.y);
-        }
-        b
+        Bounds::of(self.points.iter().map(|p| (p.x, p.y)))
+    }
+
+    /// Direction from the first point to the last, in radians
+    /// counter-clockwise from the map's `x` axis. `None` for a path that ends
+    /// about where it began, such as a lap.
+    #[must_use]
+    pub fn overall_direction(&self) -> Option<f64> {
+        const LEAST_SHARE: f64 = 0.25;
+        let (a, b) = (self.points.first()?, self.points.last()?);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let bounds = self.bounds();
+        let extent = (bounds.max_x - bounds.min_x).hypot(bounds.max_y - bounds.min_y);
+        (dx.hypot(dy) > LEAST_SHARE * extent).then(|| dy.atan2(dx))
     }
 
     /// The whole path as polylines in screen pixels, one per segment, thinned
@@ -322,6 +368,38 @@ mod tests {
             ..bounds
         };
         assert!(Viewport::fit(point, 0.0, 0.0, 50.0).scale.is_finite());
+    }
+
+    #[test]
+    fn a_turned_map_fits_keeps_left_turns_left_and_converts_back() {
+        // Drives towards -x, then bends left, towards -y.
+        let s = world_session(0..400, |i| {
+            let d = f64::from(i);
+            (-d.min(300.0), -(d - 300.0).max(0.0), 0.0)
+        });
+        let path = TrackPath::from_session(&s, (0.0, 1e9)).unwrap();
+        let target = 0.6;
+        let rotation = target - path.overall_direction().unwrap();
+        let view =
+            Viewport::fit_turned(std::iter::once(&path), rotation, 340.0, 250.0, 20.0).unwrap();
+        let line = path.project(&view, 0.0).concat();
+        for &(x, y) in &line {
+            assert!((19.9..320.1).contains(&x) && (19.9..230.1).contains(&y));
+        }
+        // Start to finish runs right and up.
+        let (start, end) = (line[0], line[line.len() - 1]);
+        assert!((((start.1 - end.1) / (end.0 - start.0)).atan() - target).abs() < 1e-6);
+        // The bend lies right of the direct line, as for any left turn.
+        let bend = line[line.len() * 3 / 4];
+        let side = (end.0 - start.0) * (bend.1 - start.1) - (end.1 - start.1) * (bend.0 - start.0);
+        assert!(side > 0.0);
+        let p = view.to_map(100.0, 60.0);
+        let back = view.to_screen(p.0, p.1);
+        assert!((back.0 - 100.0).abs() < 1e-9 && (back.1 - 60.0).abs() < 1e-9);
+        let moved = view.panned(5.0, -7.0).to_screen(p.0, p.1);
+        assert!((moved.0 - 105.0).abs() < 1e-9 && (moved.1 - 53.0).abs() < 1e-9);
+
+        assert!(circle(50.0, 1.0).overall_direction().is_none());
     }
 
     fn distance_to_line(p: (f64, f64), line: &[(f64, f64)]) -> f64 {

@@ -25,7 +25,9 @@
 //! real 0.7 capture: with this mapping the right-hand tyre contact points lie
 //! to the right of the direction of travel, and `heading` equals the map
 //! direction negated (it grows clockwise). `tests/acr_fixture.rs` keeps both
-//! checks. Nothing says which way is north, so the map is not a compass.
+//! checks. Nothing says which way is north, so the map is not a compass:
+//! turn it to suit with [`Viewport::fit_turned`] and
+//! [`TrackPath::overall_direction`].
 //!
 //! RBR's world is Z-up and right-handed, so X goes across and Y up. Its axes and
 //! `yaw` come from other programs' descriptions, not from a capture checked here.

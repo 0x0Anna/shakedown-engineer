@@ -5,8 +5,9 @@ use std::rc::Rc;
 
 use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
 use sde_app::{graph, timeline};
-use sde_gis::{svg_path_commands, TrackPath, Viewport};
+use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
 use sde_viz::draw::{self, Axle, Drawing, Part};
+use sde_viz::scope::{self, Force, ForceSource, Scope};
 use sde_viz::{Body, CamberSource, CarPose, Replay, Steering, WheelTravel, YawSource};
 
 use super::{
@@ -18,7 +19,8 @@ use super::{
 /// also makes click positions map pixels.
 const MAP_WIDTH: f64 = 340.0;
 const MAP_HEIGHT: f64 = 250.0;
-const MAP_PADDING: f64 = 16.0;
+/// Clears the buttons and the caption, as routes run from corner to corner.
+const MAP_PADDING: f64 = 30.0;
 const MARKER_PX: f64 = 18.0;
 /// A click further than this from the route does nothing.
 const CLICK_REACH_PX: f64 = 40.0;
@@ -34,6 +36,8 @@ pub struct CarPanel {
     view: Viewport,
     /// One time per range, while a cursor is shown.
     times: Vec<Option<f64>>,
+    /// The ranges on the graphs the scope was last drawn for.
+    scope_ranges: Option<Vec<(f64, f64)>>,
 }
 
 /// Bring the panel in line with the session and lap selection. The cursor is
@@ -59,13 +63,17 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 scale: 1.0,
                 center_x: 0.0,
                 center_y: 0.0,
+                rotation: 0.0,
             },
             times: Vec::new(),
+            scope_ranges: None,
         });
     }
     let zoom = state.zoom;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.times.clear();
+        // Another file may have been shown in between.
+        panel.scope_ranges = None;
         panel.show(window, zoom);
     }
 }
@@ -153,6 +161,7 @@ fn clear(window: &AppWindow) {
     window.set_car_wheel_texts(model(vec![]));
     window.set_car_state_text("".into());
     window.set_car_note_text("".into());
+    window.set_scope_visible(false);
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
@@ -166,6 +175,7 @@ impl CarPanel {
             .collect();
         self.show_map(window, &poses, timeline_zoom);
         self.show_car(window, poses.iter().flatten().next());
+        self.show_scope(window, timeline_zoom);
     }
 
     fn show_map(
@@ -174,8 +184,19 @@ impl CarPanel {
         poses: &[Option<CarPose>],
         timeline_zoom: Option<(f64, f64)>,
     ) {
-        let bounds = self.replay.paths().map(|(_, p)| p.bounds());
-        let Some(bounds) = bounds.reduce(sde_gis::Bounds::union) else {
+        let first = self.replay.paths().next().map(|(_, p)| p);
+        // GPS maps are north up. The others have no north, so those of a stage
+        // run from the lower left to the upper right.
+        let is_gps = first.is_some_and(|p| matches!(p.source, PositionSource::Gps { .. }));
+        let rotation = first
+            .filter(|_| !is_gps)
+            .and_then(TrackPath::overall_direction)
+            .map_or(0.0, |direction| {
+                (MAP_HEIGHT - 2.0 * MAP_PADDING).atan2(MAP_WIDTH - 2.0 * MAP_PADDING) - direction
+            });
+        let paths = self.replay.paths().map(|(_, p)| p);
+        let fitted = Viewport::fit_turned(paths, rotation, MAP_WIDTH, MAP_HEIGHT, MAP_PADDING);
+        let (Some(first), Some(mut view)) = (first, fitted) else {
             let reason = self.replay.path(0).err().map(|e| e.to_string());
             window.set_map_route_commands("".into());
             window.set_map_visible_commands("".into());
@@ -183,7 +204,6 @@ impl CarPanel {
             window.set_map_status_text(format!("No map: {}.", reason.unwrap_or_default()).into());
             return;
         };
-        let mut view = Viewport::fit(bounds, MAP_WIDTH, MAP_HEIGHT, MAP_PADDING);
         if self.zoom > 1.0 {
             let car = poses.iter().flatten().find_map(|p| p.position);
             let kept = (self.view.center_x, self.view.center_y);
@@ -225,16 +245,78 @@ impl CarPanel {
         });
         window.set_map_markers(model(markers.collect()));
 
-        let (_, first) = self.replay.paths().next().expect("there are bounds");
         let mut status = format!(
             "{}, {:.2} km",
             first.source.label(),
             first.length_m() / 1000.0
         );
+        if is_gps {
+            status.push_str(", north up");
+        }
         if self.zoom > 1.0 {
             status.push_str(&format!(", {:.0}x", self.zoom));
         }
         window.set_map_status_text(status.into());
+    }
+
+    /// The g-g scope: everything on the graphs as a cloud, and where the car
+    /// is and just was at the cursor.
+    fn show_scope(&mut self, window: &AppWindow, timeline_zoom: Option<(f64, f64)>) {
+        let scope = self.replay.scope();
+        window.set_scope_visible(scope.is_some());
+        let Some(scope) = scope else {
+            return;
+        };
+        let compared = self.key.1.len() > 1;
+        let color = |i: usize| {
+            if compared {
+                series_color(i)
+            } else {
+                slint::Color::from_rgb_u8(255, 158, 68)
+            }
+        };
+        let none = slint::Color::from_argb_u8(0, 0, 0, 0);
+
+        let (visible, _) = graph::apply_zoom(&self.key.1, timeline_zoom);
+        if self.scope_ranges.as_ref() != Some(&visible) {
+            let mut shapes = vec![ShapeData {
+                commands: scope.grid().into(),
+                fill: none,
+                stroke: slint::Color::from_rgb_u8(62, 67, 80),
+            }];
+            shapes.extend(visible.iter().enumerate().map(|(i, &range)| ShapeData {
+                commands: scope.cloud(range).into(),
+                fill: if compared {
+                    series_color(i).with_alpha(0.45)
+                } else {
+                    slint::Color::from_rgb_u8(47, 92, 145)
+                },
+                stroke: none,
+            }));
+            window.set_scope_back(scope_data(shapes));
+            window.set_scope_scale_text(format!("{:.1} g", scope.full_scale_g).into());
+            window.set_scope_note_text(scope_note(scope).into());
+            self.scope_ranges = Some(visible);
+        }
+
+        let times = || {
+            let times = self.times.iter().enumerate();
+            times.filter_map(|(i, t)| Some((i, (*t)?)))
+        };
+        let tails = times().map(|(i, t)| ShapeData {
+            commands: scope.tail(t).into(),
+            fill: none,
+            stroke: color(i),
+        });
+        let dots = times().map(|(i, t)| ShapeData {
+            commands: scope.dot(t).into(),
+            fill: color(i),
+            stroke: slint::Color::from_rgb_u8(0, 0, 0),
+        });
+        window.set_scope_car(scope_data(tails.chain(dots).collect()));
+        let force = times().next().and_then(|(_, t)| scope.at(t));
+        let text = force.map(|f| force_text(f, scope.sides_known));
+        window.set_scope_text(text.unwrap_or_default().into());
     }
 
     fn show_car(&self, window: &AppWindow, pose: Option<&CarPose>) {
@@ -286,7 +368,8 @@ impl CarPanel {
             Ok(baseline) => {
                 notes.push(format!(
                     "Roll and pitch are estimated from suspension travel on a generic car \
-                     ({:.0} mm track, {:.0} mm wheelbase), and drawn {:.0}x larger.",
+                     ({:.0} mm track, {:.0} mm wheelbase), and drawn up to {:.0}x larger. \
+                     Suspension travel is to scale.",
                     f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
                     geometry.wheelbase_mm,
                     draw::EXAGGERATION,
@@ -320,6 +403,53 @@ impl CarPanel {
         }
         window.set_car_note_text(notes.join(" ").into());
     }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn scope_data(shapes: Vec<ShapeData>) -> CarDrawingData {
+    CarDrawingData {
+        view_width: scope::SIZE as f32,
+        view_height: scope::SIZE as f32,
+        shapes: model(shapes),
+    }
+}
+
+fn force_text(force: Force, sides_known: bool) -> String {
+    let size = |g: f64, positive: &str, negative: &str| {
+        let text = format!("{:.2} g", g.abs());
+        // Which way means nothing once it rounds to zero.
+        if text.starts_with("0.00") {
+            return text;
+        }
+        format!("{text} {}", if g > 0.0 { positive } else { negative })
+    };
+    let (right, left) = if sides_known {
+        ("right", "left")
+    } else {
+        ("(+)", "(-)")
+    };
+    format!(
+        "Cornering\n{}\n\nAlong the car\n{}\n\nTotal\n{:.2} g",
+        size(force.right_g, right, left),
+        size(force.forward_g, "forwards", "braking"),
+        force.total_g()
+    )
+}
+
+fn scope_note(scope: &Scope) -> String {
+    let mut note = String::from("Up is accelerating, down braking, right a right turn.");
+    match (scope.lateral, scope.longitudinal) {
+        (ForceSource::Recorded, ForceSource::Recorded) => {}
+        (ForceSource::Estimated, ForceSource::Estimated) => {
+            note.push_str(" Estimated from speed and route.");
+        }
+        (ForceSource::Estimated, _) => note.push_str(" Cornering estimated from speed and route."),
+        (_, ForceSource::Estimated) => note.push_str(" Up and down estimated from speed."),
+    }
+    if !scope.sides_known {
+        note.push_str(" The log does not show which side is right.");
+    }
+    note
 }
 
 /// One decimal, without a sign once it rounds to zero.
@@ -427,6 +557,24 @@ mod tests {
         assert_eq!(signed_degrees(-0.04), "0.0\u{b0}");
         assert_eq!(signed_degrees(-0.4), "-0.4\u{b0}");
         assert_eq!(signed_degrees(1.26), "+1.3\u{b0}");
+    }
+
+    #[test]
+    fn forces_are_named_by_direction() {
+        let force = Force {
+            right_g: -0.3,
+            forward_g: 0.4,
+        };
+        assert_eq!(
+            force_text(force, true),
+            "Cornering\n0.30 g left\n\nAlong the car\n0.40 g forwards\n\nTotal\n0.50 g"
+        );
+        assert!(force_text(force, false).contains("0.30 g (-)"));
+        let still = Force {
+            right_g: 0.001,
+            forward_g: -0.001,
+        };
+        assert!(force_text(still, true).starts_with("Cornering\n0.00 g\n"));
     }
 
     #[test]

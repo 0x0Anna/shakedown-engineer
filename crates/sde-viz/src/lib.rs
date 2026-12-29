@@ -11,6 +11,7 @@
 
 pub mod draw;
 mod pose;
+pub mod scope;
 mod suspension;
 
 pub use pose::{
