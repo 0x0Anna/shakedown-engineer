@@ -68,6 +68,16 @@ pub struct CornerDamper {
     pub droop_limit: TravelLimit,
 }
 
+impl CornerDamper {
+    /// The deepest compression, measured from the droop limit. The recorded
+    /// travel itself does not compare between games: each counts from a point
+    /// of its own, and RBR's is negative throughout.
+    #[must_use]
+    pub fn deepest_from_droop_mm(&self) -> f64 {
+        self.travel_mm.max - self.droop_limit.limit_mm
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DamperAnalysis {
     /// The low/high boundary used, mm/s.
@@ -349,6 +359,18 @@ mod tests {
         channels.push(channel("speed_kmh", "km/h", &t, &v));
         let d = run(channels, &AnalysisConfig::default());
         assert!((d.time_s - 5.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn deepest_compression_does_not_depend_on_where_travel_is_counted_from() {
+        let t = times(10.0);
+        for offset in [0.1, -0.2] {
+            let travel = wheels("suspension_travel", "m", &t, |_, s| {
+                offset + 0.02 * (TAU * 2.0 * s).sin()
+            });
+            let d = run(travel, &AnalysisConfig::default());
+            assert!((d.deepest_from_droop_mm() - 40.0).abs() < 0.1, "{d:?}");
+        }
     }
 
     #[test]

@@ -101,7 +101,7 @@ impl RunReport {
             m.add("run.distance", "Distance", "m", d.distance_m);
             m.add(
                 "run.speed_avg",
-                "Average speed",
+                "Average speed, moving",
                 "km/h",
                 d.average_speed_kmh,
             );
@@ -177,9 +177,9 @@ impl RunReport {
                 m.corner(
                     c,
                     "dampers.travel_max",
-                    "Most compressed",
+                    "Deepest compression from droop",
                     "mm",
-                    d.travel_mm.max,
+                    d.deepest_from_droop_mm(),
                 );
                 m.corner(
                     c,

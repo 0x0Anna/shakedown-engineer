@@ -103,19 +103,12 @@ pub fn groups(report: &RunReport) -> Vec<Group> {
     groups
 }
 
-fn wheel_row(first: &Metric, mut values: [Option<f64>; 4]) -> Row {
-    let mut name = first
+fn wheel_row(first: &Metric, values: [Option<f64>; 4]) -> Row {
+    let name = first
         .name
         .strip_suffix(" FL")
         .unwrap_or(&first.name)
         .to_string();
-    // RBR records strut length, which the analysis turns into travel by its
-    // sign alone.
-    let lengths = values.iter().flatten().all(|v| *v < 0.0);
-    if first.key.starts_with("dampers.travel_max") && lengths {
-        name = "Shortest strut".into();
-        values = values.map(|v| v.map(|v| -v));
-    }
     let unit = unit_symbol(first.unit);
     Row {
         label: if unit.is_empty() {
@@ -180,16 +173,17 @@ mod tests {
     }
 
     #[test]
-    fn wheels_share_a_row_and_strut_lengths_are_positive() {
+    fn wheels_share_a_row_and_strut_lengths_become_travel() {
         let groups = groups(&report());
         let dampers = groups.iter().find(|g| g.name == "Dampers").unwrap();
         assert!(dampers.has_wheels());
         assert!(dampers.rows.iter().all(|r| r.cells.len() == 4));
         let names: std::collections::HashSet<_> = dampers.rows.iter().map(|r| &r.label).collect();
         assert_eq!(names.len(), dampers.rows.len(), "one row per metric");
-        let strut = dampers.rows.iter().find(|r| r.label.contains("strut"));
-        assert_eq!(strut.unwrap().label, "Shortest strut, mm");
-        assert_eq!(strut.unwrap().cells[0], "130");
+        let deepest = dampers.rows.iter().find(|r| r.label.contains("Deepest"));
+        let deepest = deepest.unwrap();
+        assert_eq!(deepest.label, "Deepest compression from droop, mm");
+        assert!(!deepest.cells[0].starts_with('-'), "{:?}", deepest.cells);
 
         let run = groups.iter().find(|g| g.name == "Run").unwrap();
         let top = run.rows.iter().find(|r| r.label == "Top speed").unwrap();

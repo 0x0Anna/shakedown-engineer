@@ -27,7 +27,8 @@ pub struct DriverSummary {
     pub moving_s: f64,
     /// Integrated from speed.
     pub distance_m: Option<f64>,
-    /// Distance over `duration_s`, standing time included.
+    /// Distance over `moving_s`: recordings often include waiting at the start
+    /// or after the finish.
     pub average_speed_kmh: Option<f64>,
     pub max_speed_kmh: Option<f64>,
     pub max_rpm: Option<f64>,
@@ -106,8 +107,8 @@ pub fn analyse_driver(
         moving_s,
         distance_m,
         average_speed_kmh: distance_m
-            .filter(|_| duration_s > 0.0)
-            .map(|d| d / duration_s * 3.6),
+            .filter(|_| moving_s > 0.0)
+            .map(|d| d / moving_s * 3.6),
         max_speed_kmh: speed.as_deref().and_then(max),
         max_rpm: ctx.column(Role::Rpm, &timeline).as_deref().and_then(max),
         full_throttle_pct: throttle
@@ -247,7 +248,7 @@ mod tests {
         let s = drive();
         let d = analyse_driver(&s, TimeRange::whole(&s), &AnalysisConfig::default()).unwrap();
         assert!((d.distance_m.unwrap() - 200.0).abs() < 0.3, "{d:?}");
-        assert!((d.average_speed_kmh.unwrap() - 60.0).abs() < 0.2);
+        assert!((d.average_speed_kmh.unwrap() - 72.0).abs() < 0.2);
         assert!((d.moving_s - 10.0).abs() < 0.01);
         for (got, want) in [
             (d.full_throttle_pct, 60.0),
