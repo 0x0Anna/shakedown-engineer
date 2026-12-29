@@ -112,7 +112,7 @@ pub enum Role {
     Gear,
     /// Degrees, or -1..1 where the simulator only logs a normalised value.
     Steering,
-    /// g. AC Rally: negative in a right turn.
+    /// g. AC Rally and RBR: negative in a right turn.
     LateralG,
     /// g, negative under braking.
     LongitudinalG,
@@ -172,8 +172,7 @@ pub type ChannelOverrides = HashMap<Role, String>;
 ///
 /// Only names evidenced in this repository are listed: AC Rally's from the
 /// real export fixture, RBR NGP's, iRacing's and shtep's from the parsers,
-/// `sde-app` and `docs/FORMATS.md`. RBR's `vecLinearAcceleration*` channels are
-/// left out on purpose because their scale is unresolved.
+/// `sde-app` and `docs/FORMATS.md`.
 #[must_use]
 pub fn candidates(role: Role) -> Vec<String> {
     let fixed: &[&str] = match role {
@@ -196,8 +195,20 @@ pub fn candidates(role: Role) -> Vec<String> {
             "SteerAngle_deg",
             "steering",
         ],
-        Role::LateralG => &["g_force_x", "G Force Lat", "LatAccel", "GForceX"],
-        Role::LongitudinalG => &["g_force_z", "G Force Long", "LongAccel", "GForceY"],
+        Role::LateralG => &[
+            "g_force_x",
+            "G Force Lat",
+            "LatAccel",
+            "GForceX",
+            NGP_LATERAL,
+        ],
+        Role::LongitudinalG => &[
+            "g_force_z",
+            "G Force Long",
+            "LongAccel",
+            "GForceY",
+            NGP_REARWARD,
+        ],
         // AC Rally only: other formats' "Y" is longitudinal, not vertical.
         Role::VerticalG => &["g_force_y"],
         Role::BrakeBias => &["brake_bias"],
@@ -208,6 +219,14 @@ pub fn candidates(role: Role) -> Vec<String> {
     };
     fixed.iter().map(ToString::to_string).collect()
 }
+
+/// NGP's acceleration in the car's axes, in m/s^2: positive to the left, as in
+/// AC Rally, and positive to the rear.
+const NGP_LATERAL: &str = "vecLinearAccelerationCar.x";
+const NGP_REARWARD: &str = "vecLinearAccelerationCar.y";
+/// Impacts read in the thousands for a moment in NGP's acceleration. Samples
+/// beyond this many g are left out.
+const NGP_MOST_G: f64 = 6.0;
 
 /// NGP logs the length of the strut rather than its compression, so it gets
 /// smaller as the wheel moves up.
@@ -377,24 +396,28 @@ impl<'a> Resolver<'a> {
         channel: &Channel,
         magnitude: Magnitude,
     ) -> Result<Signal, AnalysisError> {
-        let conversion = convert(role, &channel.units, magnitude).map_err(|detail| {
-            AnalysisError::ImplausibleValues {
+        let ngp_force = [NGP_LATERAL, NGP_REARWARD].contains(&channel.name.as_str());
+        // Not every export of it carries the label.
+        let units = if ngp_force { "m/s^2" } else { &channel.units };
+        let conversion =
+            convert(role, units, magnitude).map_err(|detail| AnalysisError::ImplausibleValues {
                 role,
                 channel: channel.name.clone(),
                 detail,
-            }
-        })?;
+            })?;
 
-        let scale = if channel.name.ends_with(NGP_STRUT_LENGTH) {
+        let reversed = channel.name.ends_with(NGP_STRUT_LENGTH) || channel.name == NGP_REARWARD;
+        let scale = if reversed {
             -conversion.scale
         } else {
             conversion.scale
         };
+        let most = if ngp_force { NGP_MOST_G } else { f64::INFINITY };
         let mut timecodes = Vec::with_capacity(channel.timecodes.len());
         let mut values = Vec::with_capacity(channel.timecodes.len());
         let mut last = f64::NEG_INFINITY;
         for (&t, &v) in channel.timecodes.iter().zip(&channel.values) {
-            if t.is_finite() && t > last && v.is_finite() {
+            if t.is_finite() && t > last && v.is_finite() && (v * scale).abs() <= most {
                 timecodes.push(t);
                 values.push(v * scale + conversion.offset);
                 last = t;
@@ -653,6 +676,18 @@ mod tests {
         let s = resolve("LF.deflection", "", &[-0.055, -0.075], TRAVEL).unwrap();
         assert_eq!(s.unit, Unit::Millimetres);
         assert!((s.values[1] - s.values[0] - 20.0).abs() < 1e-9, "{s:?}");
+    }
+
+    #[test]
+    fn rbr_acceleration_is_in_g_without_impacts() {
+        let g = |name: &str, role| resolve(name, "", &[-9.806_65, 4000.0, 0.0], role).unwrap();
+        let forward = g("vecLinearAccelerationCar.y", Role::LongitudinalG);
+        assert!((forward.values[0] - 1.0).abs() < 1e-9, "{forward:?}");
+        assert_eq!(forward.values.len(), 2, "the impact is left out");
+        // Negative in a right turn, like AC Rally's.
+        let lateral = g("vecLinearAccelerationCar.x", Role::LateralG);
+        assert!((lateral.values[0] + 1.0).abs() < 1e-9, "{lateral:?}");
+        assert!(lateral.note.is_none());
     }
 
     #[test]

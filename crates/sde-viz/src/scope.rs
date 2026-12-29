@@ -100,19 +100,16 @@ impl Scope {
         let resolver = Resolver::new(session, &config.channels);
         let speed = resolver.signal(Role::Speed).ok();
 
-        let rbr = rbr_force(session, "x").zip(rbr_force(session, "y"));
         let recorded = resolver.signal(Role::LateralG).ok();
         let sign = recorded.as_ref().and_then(|s| {
-            // AC Rally's is known: positive in a left turn.
-            if s.channel == "g_force_x" {
+            // AC Rally's and RBR's are known: positive in a left turn.
+            if ["g_force_x", "vecLinearAccelerationCar.x"].contains(&s.channel.as_str()) {
                 Some(-1.0)
             } else {
                 bend_sign(s, paths.iter().copied())
             }
         });
-        let (rbr_right, rbr_forward) = rbr.unzip();
         let (right, lateral, sides_known) = match (recorded, sign) {
-            (None, _) if rbr_right.is_some() => (rbr_right?, ForceSource::Recorded, true),
             (Some(s), Some(sign)) => (Series::scaled(s, sign), ForceSource::Recorded, true),
             (Some(s), None) => (Series::scaled(s, 1.0), ForceSource::Recorded, false),
             (None, _) => {
@@ -120,10 +117,9 @@ impl Scope {
                 (estimate, ForceSource::Estimated, true)
             }
         };
-        let (forward, longitudinal) = match (resolver.signal(Role::LongitudinalG), rbr_forward) {
-            (Ok(s), _) => (Series::scaled(s, 1.0), ForceSource::Recorded),
-            (Err(_), Some(s)) => (s, ForceSource::Recorded),
-            (Err(_), None) => (acceleration(speed.as_ref()?), ForceSource::Estimated),
+        let (forward, longitudinal) = match resolver.signal(Role::LongitudinalG) {
+            Ok(s) => (Series::scaled(s, 1.0), ForceSource::Recorded),
+            Err(_) => (acceleration(speed.as_ref()?), ForceSource::Estimated),
         };
 
         let start_ms = right.timecodes.first()?.max(*forward.timecodes.first()?);
@@ -248,29 +244,6 @@ impl Scope {
         let (x, y) = self.place(force);
         svg_path_commands(&[circle(x, y, 4.5)])
     }
-}
-
-/// One axis of the acceleration RBR's NGP plugin records, in g. It is in
-/// m/s^2, and positive to the left (`x`) or to the rear (`y`). Impacts read in
-/// the thousands for a moment; those samples are left out.
-fn rbr_force(session: &Session, axis: &str) -> Option<Series> {
-    const MOST: f64 = 6.0 * STANDARD_GRAVITY;
-    let name = format!("vecLinearAccelerationCar.{axis}");
-    let channel = session.channels.get(&name)?;
-    let mut series = Series {
-        timecodes: Vec::new(),
-        values: Vec::new(),
-    };
-    for (&t, &v) in channel.timecodes.iter().zip(&channel.values) {
-        let later = series.timecodes.last().is_none_or(|&last| t > last);
-        if later && t.is_finite() && v.abs() <= MOST {
-            series.timecodes.push(t);
-            series.values.push(-v / STANDARD_GRAVITY);
-        }
-    }
-    // Always zero means not recorded.
-    let any = series.values.iter().any(|v| *v != 0.0);
-    any.then_some(series)
 }
 
 /// g forwards, from how fast the speed (km/h) changes.
