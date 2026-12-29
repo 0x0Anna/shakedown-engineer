@@ -66,11 +66,32 @@ pub fn is_running(image: &str) -> Option<bool> {
     Some(lists(&String::from_utf8_lossy(&output.stdout), image))
 }
 
-/// The games run on Windows only.
+/// The games run through Wine or Proton here, which keep the program's Windows
+/// path as the first argument.
 #[cfg(not(windows))]
 #[must_use]
-pub fn is_running(_image: &str) -> Option<bool> {
-    Some(false)
+pub fn is_running(image: &str) -> Option<bool> {
+    let mut seen = false;
+    for process in std::fs::read_dir("/proc").ok()?.flatten() {
+        // Processes end while they are listed, and kernel threads have none.
+        let Ok(arguments) = std::fs::read(process.path().join("cmdline")) else {
+            continue;
+        };
+        seen = true;
+        if runs(&arguments, image) {
+            return Some(true);
+        }
+    }
+    seen.then_some(false)
+}
+
+/// Whether a command line as in `/proc/<pid>/cmdline` starts this program.
+#[cfg_attr(windows, allow(dead_code))]
+fn runs(arguments: &[u8], image: &str) -> bool {
+    let program = arguments.split(|b| *b == 0).next().unwrap_or_default();
+    let program = String::from_utf8_lossy(program);
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    name.eq_ignore_ascii_case(image)
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -97,6 +118,25 @@ mod tests {
             from: String::new(),
             to: String::new(),
             note: None,
+        }
+    }
+
+    #[test]
+    fn a_game_under_wine_is_recognised_by_its_command_line() {
+        for yes in [
+            "Z:\\games\\acr\\acr.exe\0-windowed\0",
+            "/games/ACR.exe\0",
+            "acr.exe",
+        ] {
+            assert!(runs(yes.as_bytes(), "acr.exe"), "{yes:?}");
+        }
+        for no in [
+            "",
+            "/usr/bin/less\0acr.exe\0",
+            "Z:\\notacr.exe\0",
+            "/opt/acr\0",
+        ] {
+            assert!(!runs(no.as_bytes(), "acr.exe"), "{no:?}");
         }
     }
 
