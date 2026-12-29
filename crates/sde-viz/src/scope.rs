@@ -16,6 +16,8 @@ const STANDARD_GRAVITY: f64 = 9.806_65;
 /// One point per this many milliseconds, each the mean over
 /// [`HALF_WINDOW_MS`] either side: raw g is mostly vibration.
 const STEP_MS: f64 = 20.0;
+/// 24 hours. Longer means a damaged timestamp, not a longer drive.
+const MAX_STEPS: f64 = 24.0 * 3600.0 * 1000.0 / STEP_MS;
 const HALF_WINDOW_MS: f64 = 50.0;
 /// Speed is compared this far either side to get acceleration from it.
 const SPEED_REACH_MS: f64 = 150.0;
@@ -122,13 +124,18 @@ impl Scope {
 
         let start_ms = right.timecodes.first()?.max(*forward.timecodes.first()?);
         let end_ms = right.timecodes.last()?.min(*forward.timecodes.last()?);
-        let mut forces = Vec::new();
-        let mut t = start_ms;
-        while t <= end_ms {
-            let force = right.mean_around(t).zip(forward.mean_around(t));
-            forces.push(force.map(|(right_g, forward_g)| Force { right_g, forward_g }));
-            t += STEP_MS;
+        let steps = ((end_ms - start_ms) / STEP_MS).floor();
+        if !(0.0..=MAX_STEPS).contains(&steps) {
+            return None;
         }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let forces: Vec<Option<Force>> = (0..=steps as u32)
+            .map(|i| {
+                let t = start_ms + f64::from(i) * STEP_MS;
+                let force = right.mean_around(t).zip(forward.mean_around(t));
+                force.map(|(right_g, forward_g)| Force { right_g, forward_g })
+            })
+            .collect();
         let mut totals: Vec<f64> = forces.iter().flatten().map(|f| f.total_g()).collect();
         if totals.is_empty() {
             return None;
@@ -186,7 +193,7 @@ impl Scope {
     /// squares to fill.
     #[must_use]
     pub fn cloud(&self, range: (f64, f64)) -> String {
-        let end = (self.index(range.1) + 1).min(self.forces.len());
+        let end = self.index(range.1).saturating_add(1).min(self.forces.len());
         let forces = self.forces.get(self.index(range.0)..end);
         #[allow(clippy::cast_possible_truncation)]
         let cells: BTreeSet<(i32, i32)> = forces

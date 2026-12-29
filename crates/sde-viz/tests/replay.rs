@@ -281,6 +281,27 @@ fn a_crash_stays_on_the_scope_without_shrinking_the_rest() {
 }
 
 #[test]
+fn damaged_timestamps_do_not_hang_the_scope() {
+    let with_times = |times: [f64; 2]| {
+        let mut s = run();
+        for name in ["g_force_x", "g_force_z"] {
+            let mut c = channel(name, "g", |_| 0.5);
+            c.timecodes = times.to_vec();
+            c.values = vec![0.5, 0.6];
+            s.channels.insert(name.into(), c);
+        }
+        replay(&s)
+    };
+    // A huge gap has no usable trace.
+    assert!(with_times([0.0, 1e18]).scope().is_none());
+    // At a huge offset, adding a step changes nothing.
+    let far = with_times([1e18, 1e18 + 1000.0]);
+    let scope = far.scope().unwrap();
+    assert!(!scope.cloud((0.0, f64::INFINITY)).is_empty());
+    assert!(scope.tail(7000.0).is_empty());
+}
+
+#[test]
 fn the_marker_turns_with_the_map() {
     let r = replay(&run());
     let path = r.path(0).unwrap();
