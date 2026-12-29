@@ -9,3 +9,4 @@ description = "Car pose computed from logged channels, and simple 2D drawings of
 sde-analysis = { path = "../sde-analysis" }
 sde-core = { path = "../sde-core" }
 sde-gis = { path = "../sde-gis" }
+sde-rbr = { path = "../sde-formats/rbr" }

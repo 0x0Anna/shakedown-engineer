@@ -19,6 +19,7 @@
 //! - [`pairing`] — best-effort matching of a loaded telemetry file to the
 //!   replay `.ini` sidecar describing the same run, since RSF/NGP has no
 //!   shared filename/folder convention between the two.
+//! - [`car_model`] — dimensions and outer panels of an installed car.
 //! - [`setup`] — the `.lsp` car setup sheet RBR writes into
 //!   `SavedGames\`, which the replay `.ini` names for each run.
 //!
@@ -33,6 +34,7 @@
 //   one-line summary — the chosen doc style here.
 #![allow(clippy::doc_markdown, clippy::too_long_first_doc_paragraph)]
 
+pub mod car_model;
 mod error;
 pub mod ini;
 pub mod install;

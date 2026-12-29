@@ -9,6 +9,7 @@ use sde_core::{Channel, KeyChannelMap, Session};
 use sde_gis::Viewport;
 use sde_viz::draw::{self, Axle, Part};
 use sde_viz::scope::ForceSource;
+use sde_viz::Outline;
 use sde_viz::{CamberSource, Replay, YawSource};
 
 const RADIUS: f64 = 50.0;
@@ -127,7 +128,7 @@ fn drawings_lean_dive_and_steer_the_right_way() {
     let g = r.geometry();
 
     // Behind the car: right side lower. `y` grows downwards.
-    let front = draw::axle(&pose, g, Axle::Front).unwrap();
+    let front = draw::axle(&pose, g, &Outline::generic(g), Axle::Front).unwrap();
     let struts = part(&front, Part::Strut);
     let (left_top, right_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
     assert!(left_top.0 < right_top.0);
@@ -144,12 +145,15 @@ fn drawings_lean_dive_and_steer_the_right_way() {
     assert!(((top - foot) / 2.0 - expected).abs() < 1.0);
 
     // From the side: rear wheel on the left, nose lower.
-    let struts = part(&draw::side(&pose, g).unwrap(), Part::Strut);
+    let struts = part(
+        &draw::side(&pose, g, &Outline::generic(g)).unwrap(),
+        Part::Strut,
+    );
     let (rear_top, front_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
     assert!((front_top.1 - rear_top.1 - 40.0 * draw::EXAGGERATION).abs() < 0.1);
 
     // From above: steering left moves the front of the wheel left.
-    let top = draw::top(&pose, g, r.peak_travel_change_mm());
+    let top = draw::top(&pose, g, &Outline::generic(g), r.peak_travel_change_mm());
     let wheel = part(&top, Part::Wheel);
     let (leading, trailing) = (wheel[0].0 + wheel[1].0, wheel[2].0 + wheel[3].0);
     assert!(leading < trailing, "{wheel:?}");
@@ -159,9 +163,9 @@ fn drawings_lean_dive_and_steer_the_right_way() {
 
     for drawing in [
         top,
-        draw::side(&pose, g).unwrap(),
+        draw::side(&pose, g, &Outline::generic(g)).unwrap(),
         front,
-        draw::axle(&pose, g, Axle::Rear).unwrap(),
+        draw::axle(&pose, g, &Outline::generic(g), Axle::Rear).unwrap(),
     ] {
         for shape in &drawing.shapes {
             for (x, y) in points(&shape.commands) {
@@ -191,9 +195,21 @@ fn the_body_never_sinks_into_the_ground() {
     for time in [7000.0, 15_000.0] {
         let pose = r.pose(0, time);
         for drawing in [
-            draw::side(&pose, r.geometry()).unwrap(),
-            draw::axle(&pose, r.geometry(), Axle::Front).unwrap(),
-            draw::axle(&pose, r.geometry(), Axle::Rear).unwrap(),
+            draw::side(&pose, r.geometry(), &Outline::generic(r.geometry())).unwrap(),
+            draw::axle(
+                &pose,
+                r.geometry(),
+                &Outline::generic(r.geometry()),
+                Axle::Front,
+            )
+            .unwrap(),
+            draw::axle(
+                &pose,
+                r.geometry(),
+                &Outline::generic(r.geometry()),
+                Axle::Rear,
+            )
+            .unwrap(),
         ] {
             let ground = part(&drawing, Part::Ground)[0].1;
             let lowest = part(&drawing, Part::Body)
@@ -341,7 +357,7 @@ fn missing_channels_leave_only_their_own_part_empty() {
     assert!((yaw.rad - FRAC_PI_2).abs() < 0.05, "{yaw:?}");
     assert!(pose.travel.is_none() && pose.body.is_none());
     assert!(r.baseline().is_err());
-    assert!(draw::side(&pose, r.geometry()).is_none());
+    assert!(draw::side(&pose, r.geometry(), &Outline::generic(r.geometry())).is_none());
     assert!(pose.steering.is_some());
 
     let nowhere = r.pose(0, 60_000.0);
@@ -369,6 +385,33 @@ fn steering_sign_is_read_from_the_bends_when_undocumented() {
         let s = steering(factor);
         assert_eq!(s.unit, Unit::Degrees);
         assert!(s.to_right.unwrap() < -0.3, "left is left: {s:?}");
+    }
+}
+
+#[test]
+fn rbr_forces_are_used_without_their_impact_spikes() {
+    let mut s = rbr_run();
+    // m/s^2, positive to the left and to the rear.
+    for (name, value) in [("x", 4.0), ("y", -2.0)] {
+        let name = format!("vecLinearAccelerationCar.{name}");
+        let c = channel(&name, "", move |s| {
+            if (9.0..9.02).contains(&s) {
+                3000.0
+            } else {
+                value
+            }
+        });
+        s.channels.insert(name, c);
+    }
+    let r = replay(&s);
+    let scope = r.scope().unwrap();
+    assert_eq!(scope.lateral, ForceSource::Recorded);
+    assert_eq!(scope.longitudinal, ForceSource::Recorded);
+    assert!(scope.sides_known);
+    for time in [7000.0, 9010.0] {
+        let force = scope.at(time).unwrap();
+        assert!((force.right_g + 4.0 / 9.806_65).abs() < 1e-9, "{force:?}");
+        assert!((force.forward_g - 2.0 / 9.806_65).abs() < 1e-9, "{force:?}");
     }
 }
 

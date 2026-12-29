@@ -1,14 +1,16 @@
 //! The stage map and car view: glue between `sde-viz` and the window.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
 use sde_app::{graph, timeline};
 use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
+use sde_rbr::car_model;
 use sde_viz::draw::{self, Axle, Drawing, Part};
 use sde_viz::scope::{self, Force, ForceSource, Scope};
-use sde_viz::{Body, CamberSource, CarPose, Replay, Steering, WheelTravel, YawSource};
+use sde_viz::{Body, CamberSource, CarPose, Outline, Replay, Steering, WheelTravel, YawSource};
 
 use super::{
     current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
@@ -26,9 +28,34 @@ const MARKER_PX: f64 = 18.0;
 const CLICK_REACH_PX: f64 = 40.0;
 const MAX_MAP_ZOOM: f64 = 64.0;
 
+/// The car a recording was driven in, from the RBR install.
+pub struct RealCar {
+    name: String,
+    model: car_model::CarModel,
+    outline: Outline,
+}
+
+/// Look the car of an RBR recording up in the install at `root`. `None` for
+/// other recordings, and for cars that are not installed any more.
+pub fn real_car(recording: &Path, root: &Path) -> Option<RealCar> {
+    let name = car_model::car_name_in_recording(recording)?;
+    let mut model = car_model::read_model(&car_model::find_model(root, name)?)?;
+    let outline = Outline::from_model(&model)?;
+    // Megabytes that nothing needs from here on.
+    model.panels = Vec::new();
+    Some(RealCar {
+        name: name.to_string(),
+        model,
+        outline,
+    })
+}
+
 /// What the panel needs between cursor moves.
 pub struct CarPanel {
     replay: Replay,
+    outline: Outline,
+    /// The real car, if the shape and dimensions are its own.
+    car_name: Option<String>,
     /// Session generation and unzoomed ranges `replay` was built for.
     key: (u64, Vec<(f64, f64)>),
     /// Times 1 shows the whole route. Closer in, the map follows the car.
@@ -52,8 +79,20 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     };
     let key = (state.session_generation, current_ranges(session, state));
     if state.car_panel.as_ref().is_none_or(|p| p.key != key) {
-        let replay = Replay::new(session, &key.1, &AnalysisConfig::default());
+        let mut config = AnalysisConfig::default();
+        let car = state.real_car.as_ref();
+        if let Some(car) = car {
+            config.geometry.front_track_mm = car.model.front_track_mm;
+            config.geometry.rear_track_mm = car.model.rear_track_mm;
+            config.geometry.wheelbase_mm = car.model.wheelbase_mm;
+        }
+        let replay = Replay::new(session, &key.1, &config);
         state.car_panel = Some(CarPanel {
+            outline: car.map_or_else(
+                || Outline::generic(replay.geometry()),
+                |car| car.outline.clone(),
+            ),
+            car_name: car.map(|car| car.name.clone()),
             replay,
             key,
             zoom: 1.0,
@@ -322,8 +361,12 @@ impl CarPanel {
     fn show_car(&self, window: &AppWindow, pose: Option<&CarPose>) {
         let geometry = self.replay.geometry();
         let peak = self.replay.peak_travel_change_mm();
-        window.set_car_top(drawing_data(pose.map(|p| draw::top(p, geometry, peak))));
-        window.set_car_side(drawing_data(pose.and_then(|p| draw::side(p, geometry))));
+        window.set_car_top(drawing_data(
+            pose.map(|p| draw::top(p, geometry, &self.outline, peak)),
+        ));
+        window.set_car_side(drawing_data(
+            pose.and_then(|p| draw::side(p, geometry, &self.outline)),
+        ));
         let wheels = pose.and_then(|p| p.travel).map(wheel_texts);
         window.set_car_wheel_texts(model(wheels.unwrap_or_default()));
         let axles = pose.map(|p| {
@@ -336,7 +379,7 @@ impl CarPanel {
                         CamberSource::EstimatedChange => "camber est.",
                     };
                     Some(AxleData {
-                        drawing: drawing_data(draw::axle(p, geometry, axle)),
+                        drawing: drawing_data(draw::axle(p, geometry, &self.outline, axle)),
                         text: format!(
                             "{name} {word} {} | {}",
                             signed_degrees(camber.deg.0[left]),
@@ -366,8 +409,9 @@ impl CarPanel {
         }
         match self.replay.baseline() {
             Ok(baseline) => {
+                let car = self.car_name.as_deref().unwrap_or("a generic car");
                 notes.push(format!(
-                    "Roll and pitch are estimated from suspension travel on a generic car \
+                    "Roll and pitch are estimated from suspension travel on {car} \
                      ({:.0} mm track, {:.0} mm wheelbase), and drawn up to {:.0}x larger. \
                      Suspension travel is to scale.",
                     f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
@@ -389,6 +433,13 @@ impl CarPanel {
                         "Level is the median of the recording, as it has no standstill.".into()
                     }
                 });
+                if pose.travel.is_some_and(|t| is_strut_length(&t)) {
+                    notes.push(
+                        "RBR records the length of each strut, which falls in compression; \
+                         the change from level is positive in compression."
+                            .into(),
+                    );
+                }
             }
             Err(e) => notes.push(format!("No suspension view: {e}.")),
         }
@@ -462,9 +513,16 @@ fn signed_degrees(deg: f64) -> String {
     }
 }
 
+/// RBR records strut length, which [`sde_analysis`] turns into travel by its
+/// sign alone.
+fn is_strut_length(travel: &WheelTravel) -> bool {
+    travel.recorded_mm.0.iter().all(|mm| *mm < 0.0)
+}
+
 /// FL, FR, RL, RR: recorded travel, and the change from level.
 fn wheel_texts(travel: WheelTravel) -> Vec<slint::SharedString> {
-    let PerCorner(recorded) = travel.recorded_mm;
+    let sign = if is_strut_length(&travel) { -1.0 } else { 1.0 };
+    let recorded = travel.recorded_mm.0.map(|mm| sign * mm);
     let PerCorner(change) = travel.change_mm;
     ["FL", "FR", "RL", "RR"]
         .into_iter()
@@ -557,6 +615,18 @@ mod tests {
         assert_eq!(signed_degrees(-0.04), "0.0\u{b0}");
         assert_eq!(signed_degrees(-0.4), "-0.4\u{b0}");
         assert_eq!(signed_degrees(1.26), "+1.3\u{b0}");
+    }
+
+    #[test]
+    fn strut_lengths_are_shown_as_lengths() {
+        let travel = |recorded: [f64; 4]| WheelTravel {
+            recorded_mm: PerCorner(recorded),
+            change_mm: PerCorner([-41.0, -22.0, 41.0, 63.0]),
+        };
+        let texts = wheel_texts(travel([-331.0, -309.0, -237.0, -216.0]));
+        assert_eq!(texts[0], "FL\n331 mm\n-41");
+        let texts = wheel_texts(travel([-3.0, 109.0, 37.0, 16.0]));
+        assert_eq!(texts[0], "FL\n-3 mm\n-41", "travel around zero");
     }
 
     #[test]

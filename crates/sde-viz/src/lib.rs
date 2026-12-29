@@ -10,10 +10,12 @@
 //! suspension unless the simulator records it.
 
 pub mod draw;
+mod outline;
 mod pose;
 pub mod scope;
 mod suspension;
 
+pub use outline::Outline;
 pub use pose::{
     Body, Camber, CamberSource, CarPose, Replay, Steering, WheelTravel, Yaw, YawSource,
 };

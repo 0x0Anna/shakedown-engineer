@@ -79,6 +79,8 @@ struct AppState {
     /// root has been set yet, so those dialogs just open wherever the OS
     /// defaults to.
     install_paths: Option<sde_rbr::InstallPaths>,
+    /// The car of the loaded recording, if the RBR install has it.
+    real_car: Option<car_panel::RealCar>,
     /// The replay `.rpl`/`.ini` sidecar describing the currently loaded
     /// telemetry file, if any — either picked manually (see
     /// `on_open_replay_info`) or auto-matched by modification time against
@@ -1703,6 +1705,27 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
             .any(|name| session.channels.contains_key(*name));
     window.set_install_status_visible(!other_sim);
 
+    // A recording still inside an RBR install says where that is, which helps
+    // if none was picked yet or it has moved since.
+    let known_root = state
+        .borrow()
+        .install_paths
+        .as_ref()
+        .is_some_and(|paths| paths.rbr_ini.is_file());
+    if !known_root {
+        if let Some(root) = sde_rbr::car_model::install_root_of(path) {
+            apply_install_root(window, state, root.to_path_buf());
+            if let Some(dir) = config_dir() {
+                let _ = sde_app::config::save_install_root(&dir, root);
+            }
+        }
+    }
+    let real_car = state
+        .borrow()
+        .install_paths
+        .as_ref()
+        .and_then(|paths| car_panel::real_car(path, &paths.root));
+
     let all_channel_names = graph::channel_names(&session);
     let lap_labels = graph::lap_labels(&session);
     let compare_lap_labels: Vec<String> = (1..=session.laps.len()).map(|n| n.to_string()).collect();
@@ -1730,6 +1753,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     {
         let mut state = state.borrow_mut();
         state.session = Some(session);
+        state.real_car = real_car;
         state.all_channel_names.clone_from(&all_channel_names);
         state.filter_text.clear();
         state.dock_channels = default_dock_channels;

@@ -116,8 +116,14 @@ Relative to the install root; each path can be overridden.
   is 0 in the countdown, jumps 35 s per recovery, and stops at the finish while
   recording continues for about 20 s. It is used only to set t = 0 at the stage
   start and to detect penalties.
-- `vecLinearAccelerationCar.*` and `vecRelativeLinearAcceleration.*` read around
-  3000 at times. Their scale is unknown, so they are not used as g.
+- `vecLinearAccelerationCar.x` is positive to the left and `.y` to the rear, in
+  m/s^2. They match the driven path on two recordings (NGP 6 on tarmac, NGP 7 on
+  snow; correlation above 0.97, scale within 4%). Impacts read in the thousands
+  for a moment, so the g-g scope drops anything over 6 g. The analysis reports do
+  not use them. `vecRelativeLinearAcceleration.*` is unchecked.
+- `steering` is positive to the right on the same two recordings.
+- The car is named only in the file name:
+  `telemetry-NGP-Car_<slot>-<CarName>-Stage_<id>-<date>`.
 - The `.tsv` also has `totalSteps`, `stage`, `car` and `utcSystemTime`, and names
   longer than the 32 characters `.ld` keeps.
 
@@ -125,10 +131,27 @@ Relative to the install root; each path can be overridden.
   compression. `position.x|y|z` is in metres with Z up. `yaw` is in radians, clockwise
   from the car's rearward Y axis. RBR logs no camber. These meanings come from other
   programs' descriptions; check them against a capture.
-- Checked against the driven path of one snow stage (NGP 7, December 2026):
-  `steering` is positive to the right. `vecLinearAccelerationCar.x` is positive to
-  the left and `.y` to the rear, both in m/s^2, with spikes in the thousands at
-  impacts.
+
+### Car models
+
+`Cars\Cars.ini` gives each slot's `CarName` and `.sgc` model (`FileName`, relative
+to the install root). The game's own cars have no `CarName`. `sde_rbr::car_model`
+reads the wheels and outer panels, checked against the eleven models of one install.
+Models belong to their authors: read them from the user's install and never
+commit or redistribute them, or drawings made from them.
+
+- Named records: `01 00 00 00`, a `u32` size, then a NUL-terminated name. The size
+  counts the name and what follows it. All values are little-endian.
+- A record with 56 or 60 bytes after the name is a node: `u32` id, `u32` parent id,
+  and a 3x4 matrix of `f32` in rows, translation last.
+- A longer one is that node's mesh: `u32` id, `u32` parent id, `f32` shift (3), angle,
+  and axis (3), to apply before the node's matrix. At 112: centre and half size of
+  its box; at 136: `u32` vertex count and `u32` flags. Vertices start at 144, with
+  position and normal (6 `f32`), followed by a pair of `f32` texture coordinates
+  each, 4 colour bytes each if flag 16 is set, a `u32` triangle count, and three
+  `u16` corners per triangle.
+- Metres; X to the left, Y up, Z to the rear. `e_` parts are the exterior, and
+  `e_wheel_<gravel|snow|tarmac>_<lf|rf|lb|rb>` the wheels.
 
 ### Replay `.ini`
 
