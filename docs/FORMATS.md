@@ -121,6 +121,11 @@ Relative to the install root; each path can be overridden.
 - The `.tsv` also has `totalSteps`, `stage`, `car` and `utcSystemTime`, and names
   longer than the 32 characters `.ld` keeps.
 
+- `LF|RF|LB|RB.deflection` is the length of the strut in metres, so it falls in
+  compression. `position.x|y|z` is in metres with Z up. `yaw` is in radians, clockwise
+  from the car's rearward Y axis. RBR logs no camber. These meanings come from other
+  programs' descriptions; check them against a capture.
+
 ### Replay `.ini`
 
 Plain INI: stage, car, setup file, finish time, tyres, weather, surface, versions.
@@ -154,7 +159,7 @@ From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7
 
 - Axes are Y-up: `g_force_x` lateral, `g_force_y` vertical, `g_force_z` longitudinal.
 - Always zero: damage, tyre wear, tyre zone temperatures, ride height, TC,
-  `abs_in_action`, engine brake. Tyre core temperature stays near ambient.
+  `abs_in_action`, engine brake, camber. Tyre core temperature stays near ambient.
   Handbrake is not logged.
 - `abs` is a 0/1 flag. Brake temperature, wheel load and slip, suspension travel
   and tyre forces carry signal.

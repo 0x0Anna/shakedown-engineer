@@ -54,6 +54,12 @@ export struct CarDrawingData {
     shapes: [ShapeData],
 }
 
+// One axle from behind, with a caption.
+export struct AxleData {
+    drawing: CarDrawingData,
+    text: string,
+}
+
 // A car on the stage map, as an outline in map pixels.
 export struct MapMarkerData {
     commands: string,
@@ -599,7 +605,7 @@ export component AppWindow inherits Window {
     in property <string> map-status-text: "";
     in property <CarDrawingData> car-top;
     in property <CarDrawingData> car-side;
-    in property <CarDrawingData> car-rear;
+    in property <[AxleData]> car-axles: []; // front, rear; empty without suspension travel
     in property <[string]> car-wheel-texts: []; // FL, FR, RL, RR; empty without suspension travel
     in property <string> car-state-text: "";
     in property <string> car-note-text: "";
@@ -1330,19 +1336,29 @@ export component AppWindow inherits Window {
                             }
                         }
                         Rectangle {
-                            height: 104px;
-                            CarDrawing {
-                                x: 0px;
-                                width: 210px;
+                            height: 122px;
+                            for axle[i] in root.car-axles: Rectangle {
+                                x: i * 172px;
+                                width: 168px;
                                 height: 100%;
-                                drawing: root.car-side;
+                                CarDrawing {
+                                    y: 0px;
+                                    width: 100%;
+                                    height: 106px;
+                                    drawing: axle.drawing;
+                                }
+                                Text {
+                                    y: 108px;
+                                    width: 100%;
+                                    text: axle.text;
+                                    font-size: 10px;
+                                    horizontal-alignment: center;
+                                }
                             }
-                            CarDrawing {
-                                x: 214px;
-                                width: 126px;
-                                height: 100%;
-                                drawing: root.car-rear;
-                            }
+                        }
+                        CarDrawing {
+                            height: 110px;
+                            drawing: root.car-side;
                         }
                         Text {
                             text: root.car-note-text;

@@ -7,8 +7,8 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use sde_analysis::{AnalysisConfig, BaselineSource, Unit};
 use sde_core::{Channel, KeyChannelMap, Session};
 use sde_gis::Viewport;
-use sde_viz::draw::{self, Part};
-use sde_viz::{Replay, YawSource};
+use sde_viz::draw::{self, Axle, Part};
+use sde_viz::{CamberSource, Replay, YawSource};
 
 const RADIUS: f64 = 50.0;
 const LAP_S: f64 = 20.0;
@@ -126,14 +126,26 @@ fn drawings_lean_dive_and_steer_the_right_way() {
     let g = r.geometry();
 
     // Behind the car: right side lower. `y` grows downwards.
-    let legs = part(&draw::rear(&pose, g).unwrap(), Part::SuspensionLeg);
-    let (left_top, right_top) = (legs[1], legs[3]);
+    let front = draw::axle(&pose, g, Axle::Front).unwrap();
+    let struts = part(&front, Part::Strut);
+    let (left_top, right_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
     assert!(left_top.0 < right_top.0);
-    assert!((right_top.1 - left_top.1 - 40.0 * draw::EXAGGERATION).abs() < 0.1);
+    let lean = 40.0 * draw::EXAGGERATION * (right_top.0 - left_top.0) / g.front_track_mm;
+    assert!((right_top.1 - left_top.1 - lean).abs() < 0.1);
+    // The outer wheel tips outwards: its top (first two points) to the right
+    // of its foot, which stays on the ground.
+    let camber = pose.camber.unwrap().deg.0;
+    let wheels = part(&front, Part::Wheel);
+    let right = &wheels[5..];
+    let (top, foot) = (right[0].0 + right[1].0, right[2].0 + right[3].0);
+    assert_eq!(top > foot, camber[1] > 0.0, "{camber:?}");
+    let expected = (draw::EXAGGERATION * camber[1]).to_radians().tan() * 640.0;
+    assert!(((top - foot) / 2.0 - expected).abs() < 1.0);
 
     // From the side: rear wheel on the left, nose lower.
-    let legs = part(&draw::side(&pose, g).unwrap(), Part::SuspensionLeg);
-    assert!((legs[3].1 - legs[1].1 - 40.0 * draw::EXAGGERATION).abs() < 0.1);
+    let struts = part(&draw::side(&pose, g).unwrap(), Part::Strut);
+    let (rear_top, front_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
+    assert!((front_top.1 - rear_top.1 - 40.0 * draw::EXAGGERATION).abs() < 0.1);
 
     // From above: steering left moves the front of the wheel left.
     let top = draw::top(&pose, g, r.peak_travel_change_mm());
@@ -147,7 +159,8 @@ fn drawings_lean_dive_and_steer_the_right_way() {
     for drawing in [
         top,
         draw::side(&pose, g).unwrap(),
-        draw::rear(&pose, g).unwrap(),
+        front,
+        draw::axle(&pose, g, Axle::Rear).unwrap(),
     ] {
         for shape in &drawing.shapes {
             for (x, y) in points(&shape.commands) {
@@ -217,4 +230,78 @@ fn steering_sign_is_read_from_the_bends_when_undocumented() {
         assert_eq!(s.unit, Unit::Degrees);
         assert!(s.to_right.unwrap() < -0.3, "left is left: {s:?}");
     }
+}
+
+/// The same drive as RBR's NGP plugin records it.
+fn rbr_run() -> Session {
+    let mut s = run();
+    let rename = |s: &mut Session, from: &str, to: &str, f: fn(f64) -> f64| {
+        let mut c = s.channels.remove(from).unwrap();
+        c.name = to.into();
+        c.units = String::new();
+        c.values.iter_mut().for_each(|v| *v = f(*v));
+        s.channels.insert(to.into(), c);
+    };
+    for (from, to) in [("FL", "LF"), ("FR", "RF"), ("RL", "LB"), ("RR", "RB")] {
+        // Strut length in metres instead of compression in mm.
+        let from = format!("suspension_travel_{from}");
+        rename(&mut s, &from, &format!("{to}.deflection"), |mm| {
+            0.09 - mm / 1000.0
+        });
+    }
+    rename(&mut s, "tyre_contact_point_FL_z", "position.x", |v| v);
+    rename(&mut s, "tyre_contact_point_FL_x", "position.y", |v| v);
+    rename(&mut s, "tyre_contact_point_FL_y", "position.z", |v| v);
+    rename(&mut s, "heading", "yaw", |v| (v + TAU).rem_euclid(TAU) - PI);
+    rename(&mut s, "steer_angle", "steering", |v| v);
+    s
+}
+
+#[test]
+fn an_rbr_recording_gives_the_same_pose() {
+    let (acr, rbr) = (replay(&run()), replay(&rbr_run()));
+    for t in [1000.0, 7000.0, 12_345.0, 20_000.0] {
+        let (a, b) = (acr.pose(0, t), rbr.pose(0, t));
+        let (pa, pb) = (a.position.unwrap(), b.position.unwrap());
+        assert!((pa.x - pb.x).abs() < 1e-9 && (pa.y - pb.y).abs() < 1e-9);
+        let (ya, yb) = (a.yaw.unwrap(), b.yaw.unwrap());
+        assert_eq!(yb.source, YawSource::Heading);
+        assert!((ya.rad - yb.rad).cos() > 1.0 - 1e-9, "{ya:?} {yb:?}");
+        let (wa, wb) = (a.travel.unwrap().change_mm.0, b.travel.unwrap().change_mm.0);
+        for (x, y) in wa.into_iter().zip(wb) {
+            assert!((x - y).abs() < 1e-6);
+        }
+        let (ra, rb) = (a.body.unwrap(), b.body.unwrap());
+        assert!((ra.roll_deg - rb.roll_deg).abs() < 1e-6);
+        assert!((ra.pitch_deg - rb.pitch_deg).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn recorded_camber_replaces_the_estimate_as_soon_as_there_is_any() {
+    let mut s = run();
+    let camber = |value: f64| {
+        ["FL", "FR", "RL", "RR"].map(|w| channel(&format!("camber_rad_{w}"), "rad", move |_| value))
+    };
+    for c in camber(0.0) {
+        s.channels.insert(c.name.clone(), c);
+    }
+    let zero = replay(&s).pose(0, 7000.0).camber.unwrap();
+    assert_eq!(zero.source, CamberSource::EstimatedChange);
+    for c in camber(-0.05) {
+        s.channels.insert(c.name.clone(), c);
+    }
+    let real = replay(&s).pose(0, 7000.0).camber.unwrap();
+    assert_eq!(real.source, CamberSource::Recorded);
+    assert!((real.deg.0[0] + 0.05f64.to_degrees()).abs() < 1e-9);
+}
+
+#[test]
+fn a_heading_that_contradicts_the_driving_is_not_used() {
+    let mut s = run();
+    let backwards = channel("heading", "rad", |s| (-angle(s)).rem_euclid(TAU) - PI);
+    s.channels.insert("heading".into(), backwards);
+    let yaw = replay(&s).pose(0, 7000.0).yaw.unwrap();
+    assert_eq!(yaw.source, YawSource::DirectionOfTravel);
+    assert!((yaw.rad - FRAC_PI_2).abs() < 0.05);
 }

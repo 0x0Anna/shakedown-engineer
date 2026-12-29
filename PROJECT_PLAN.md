@@ -90,7 +90,7 @@ sde-cli       sde-app                   command line tools, Slint GUI
 ### Car pose
 
 `sde-viz` turns logged channels into a `CarPose`: position, yaw, steer angle, travel
-at four wheels, roll and pitch. It is geometry, not a physics simulation:
+at four wheels, roll, pitch and camber change. It is geometry, not a physics simulation:
 
 ```
 roll  = atan2((FR + RR)/2 - (FL + RL)/2, track width)   positive leans right
@@ -99,7 +99,12 @@ pitch = atan2((RL + RR)/2 - (FL + FR)/2, wheelbase)     positive is nose up
 
 Travel is in compression, relative to the car standing still. Roll and pitch are
 estimates: tyre deflection and road slope are not in them, and track width and
-wheelbase are generic until set per car. The crate stays UI-free; a 3D view would be
+wheelbase are generic until set per car.
+
+Camber is used as recorded when a channel has data. No game provides that yet, so it
+is estimated as a change from standing still: travel on a typical strut suspension,
+the layout RBR uses, plus the axle's lean. RBR is the reference for what a game may
+provide; a new source needs only a channel name in `sde-analysis`. The crate stays UI-free; a 3D view would be
 a separate render module.
 
 ### Conventions

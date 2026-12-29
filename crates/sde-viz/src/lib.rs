@@ -2,13 +2,17 @@
 //!
 //! This is geometry, not a physics simulation. [`Replay`] prepares a session
 //! once; [`Replay::pose`] then answers for any time, quickly enough to follow
-//! a dragged cursor. [`draw`] turns a pose into outlines for a top, side and
-//! rear view.
+//! a dragged cursor. [`draw`] turns a pose into outlines for a top and side
+//! view and one of each axle.
 //!
 //! Position, steering and suspension travel are recorded. Roll and pitch are
-//! estimated from travel (see [`sde_analysis::AttitudeTrace`]).
+//! estimated from travel (see [`sde_analysis::AttitudeTrace`]), and so is camber, on a generic strut
+//! suspension unless the simulator records it.
 
 pub mod draw;
 mod pose;
+mod suspension;
 
-pub use pose::{Body, CarPose, Replay, Steering, WheelTravel, Yaw, YawSource};
+pub use pose::{
+    Body, Camber, CamberSource, CarPose, Replay, Steering, WheelTravel, Yaw, YawSource,
+};

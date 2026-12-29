@@ -1,3 +1,4 @@
+use crate::suspension::camber_change_deg;
 use sde_analysis::{
     attitude_trace, AnalysisConfig, AnalysisError, AttitudeTrace, BaselineSource, Corner,
     GeometryConfig, PerCorner, Resolver, Role, Signal, TimeRange, Unit, WheelQuantity,
@@ -47,6 +48,22 @@ pub struct WheelTravel {
     pub change_mm: PerCorner<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CamberSource {
+    /// The absolute angle, from the simulator.
+    Recorded,
+    /// The change from level against the road, from suspension travel on a
+    /// generic strut. The absolute angle is unknown.
+    EstimatedChange,
+}
+
+/// Camber in degrees; negative has the top of the wheel inboard.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camber {
+    pub deg: PerCorner<f64>,
+    pub source: CamberSource,
+}
+
 /// Estimated from suspension travel; tyre deflection and road slope are not
 /// in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +82,7 @@ pub struct CarPose {
     pub yaw: Option<Yaw>,
     pub steering: Option<Steering>,
     pub travel: Option<WheelTravel>,
+    pub camber: Option<Camber>,
     pub body: Option<Body>,
 }
 
@@ -87,6 +105,8 @@ pub struct Replay {
     direction: Option<Channel>,
     steering: Option<SteeringTrack>,
     suspension: Result<Suspension, AnalysisError>,
+    /// Recorded camber, once a game provides it.
+    camber: Option<PerCorner<Signal>>,
     geometry: GeometryConfig,
 }
 
@@ -105,7 +125,9 @@ impl Replay {
             SteeringTrack { signal, to_right }
         });
         Self {
-            direction: logged_direction(session, (f64::NEG_INFINITY, f64::INFINITY)),
+            direction: logged_direction(session, (f64::NEG_INFINITY, f64::INFINITY))
+                .filter(|c| fits_travel(c, paths.iter().flatten())),
+            camber: resolver.corners(WheelQuantity::Camber).ok(),
             steering,
             suspension: Suspension::new(session, &resolver, config),
             geometry: config.geometry.clone(),
@@ -163,6 +185,19 @@ impl Replay {
             within(time_ms, first, last)
         });
         let suspension = self.suspension.as_ref().ok();
+        let travel = suspension.and_then(|s| s.travel(time_ms));
+        let recorded = self.camber.as_ref().and_then(|c| sample_wheels(c, time_ms));
+        let camber = match (recorded, travel) {
+            (Some(deg), _) => Some(Camber {
+                deg,
+                source: CamberSource::Recorded,
+            }),
+            (None, Some(travel)) => Some(Camber {
+                deg: camber_change_deg(&travel.change_mm, &self.geometry),
+                source: CamberSource::EstimatedChange,
+            }),
+            (None, None) => None,
+        };
         CarPose {
             time_ms,
             position: path
@@ -179,7 +214,8 @@ impl Replay {
                     to_right: s.to_right.map(|f| (value * f).clamp(-1.0, 1.0)),
                 })
             }),
-            travel: suspension.and_then(|s| s.travel(time_ms)),
+            travel,
+            camber,
             body: suspension.and_then(|s| {
                 let at = |values: &[f64]| sample(&s.attitude.timecodes, values, time_ms);
                 Some(Body {
@@ -228,21 +264,39 @@ impl Suspension {
     }
 
     fn travel(&self, time_ms: f64) -> Option<WheelTravel> {
-        let at = PerCorner::from_fn(|c| {
-            let signal = self.signals.get(c);
-            sample(&signal.timecodes, &signal.values, time_ms)
-        });
-        let [Some(fl), Some(fr), Some(rl), Some(rr)] = at.0 else {
-            return None;
-        };
-        let recorded_mm = PerCorner([fl, fr, rl, rr]);
+        let recorded_mm = sample_wheels(&self.signals, time_ms)?;
+        let change_mm =
+            PerCorner::from_fn(|c| recorded_mm.get(c) - self.attitude.baseline_mm.get(c));
         Some(WheelTravel {
             recorded_mm,
-            change_mm: PerCorner::from_fn(|c| {
-                recorded_mm.get(c) - self.attitude.baseline_mm.get(c)
-            }),
+            change_mm,
         })
     }
+}
+
+fn sample_wheels(signals: &PerCorner<Signal>, time_ms: f64) -> Option<PerCorner<f64>> {
+    let at = |signal: &Signal| sample(&signal.timecodes, &signal.values, time_ms);
+    let [fl, fr, rl, rr] = &signals.0;
+    Some(PerCorner([at(fl)?, at(fr)?, at(rl)?, at(rr)?]))
+}
+
+/// Whether the car mostly points where it moves. If not, the simulator's
+/// heading is not what it was taken for, and is better left out.
+fn fits_travel<'a>(direction: &Channel, paths: impl Iterator<Item = &'a TrackPath>) -> bool {
+    const CHECKS_PER_PATH: usize = 300;
+    let (mut agreement, mut count) = (0.0, 0.0);
+    for path in paths {
+        let step = path.points.len().div_ceil(CHECKS_PER_PATH);
+        for point in path.points.iter().step_by(step) {
+            let logged = sample(&direction.timecodes, &direction.values, point.time_ms);
+            if let Some((a, b)) = logged.zip(path.direction_at_time(point.time_ms)) {
+                agreement += (a - b).cos();
+                count += 1.0;
+            }
+        }
+    }
+    // An average of 60 degrees: more than any stage is driven sideways.
+    agreement >= 0.5 * count
 }
 
 /// `t` moved into `first..=last` if it is at most [`EDGE_MS`] outside.
@@ -278,8 +332,11 @@ fn right_factor<'a>(signal: &Signal, paths: impl Iterator<Item = &'a TrackPath>)
     if signal.channel == "steer_angle" && signal.unit == Unit::Ratio {
         return Some(1.0);
     }
-    let peak = signal.values.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
-    if peak <= 0.0 {
+    let lock = match signal.unit {
+        Unit::Ratio => 1.0,
+        _ => signal.values.iter().fold(0.0, |m: f64, v| m.max(v.abs())),
+    };
+    if lock <= 0.0 {
         return None;
     }
     // Otherwise let the bends tell. Counter-steering disagrees with them, but
@@ -293,7 +350,7 @@ fn right_factor<'a>(signal: &Signal, paths: impl Iterator<Item = &'a TrackPath>)
         }
     }
     let correlation = covariance / (steer2 * bend2).sqrt();
-    (correlation.abs() > 0.3).then(|| correlation.signum() / peak)
+    (correlation.abs() > 0.3).then(|| correlation.signum() / lock)
 }
 
 #[cfg(test)]

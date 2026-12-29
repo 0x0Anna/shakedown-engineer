@@ -3,6 +3,8 @@
 //! AC Rally is Y-up: X and Z span the ground plane and Y is height, all in
 //! metres. The CSV has no car position, so it is taken as the mean of the four
 //! tyre contact points.
+//!
+//! RBR (NGP) logs the car's own position with Z up, and is turned to match.
 
 use crate::{Channel, Session};
 
@@ -34,14 +36,39 @@ pub fn is_plausible_move(distance_m: f64, dt_ms: f64, speed_mps: Option<f64>) ->
 }
 
 impl Session {
-    /// AC Rally world position from the tyre contact points, or `None` if the
-    /// session has none.
+    /// World position: AC Rally's from the tyre contact points, or RBR's
+    /// `position.*`. `None` if the session has neither.
     ///
     /// A wheel reading exactly (0, 0, 0) or a non-finite value has no contact
     /// data and is left out of the mean; samples with no valid wheel are
     /// skipped.
     #[must_use]
     pub fn world_track(&self) -> Option<WorldTrack> {
+        self.contact_point_track().or_else(|| self.ngp_track())
+    }
+
+    /// NGP's position in metres. Its axes are right-handed with Z up; naming
+    /// them Y, Z, X keeps them so with Y up.
+    fn ngp_track(&self) -> Option<WorldTrack> {
+        let get = |axis: &str| self.channels.get(&format!("position.{axis}"));
+        let (across, up, height) = (get("x")?, get("y")?, get("z")?);
+        if !across.varies() && !up.varies() {
+            return None;
+        }
+        let mut out = WorldTrack::default();
+        for (t, z) in across.clean_samples() {
+            let (Some(x), Some(y)) = (up.value_at(t), height.value_at(t)) else {
+                continue;
+            };
+            out.timecodes.push(t);
+            out.x.push(x);
+            out.y.push(y);
+            out.z.push(z);
+        }
+        (!out.timecodes.is_empty()).then_some(out)
+    }
+
+    fn contact_point_track(&self) -> Option<WorldTrack> {
         let wheels: Vec<[&Channel; 3]> = ["FL", "FR", "RL", "RR"]
             .iter()
             .filter_map(|w| {
@@ -119,6 +146,21 @@ mod tests {
         assert_eq!(track.timecodes, vec![0.0, 10.0]);
         assert_eq!(track.x, vec![2.0, 1.0]);
         assert!(session(vec![]).world_track().is_none());
+    }
+
+    #[test]
+    fn rbr_position_is_turned_to_y_up() {
+        let t = [0.0, 10.0];
+        let track = session(vec![
+            channel("position.x", "", &t, &[1.0, 2.0]),
+            channel("position.y", "", &t, &[5.0, 6.0]),
+            channel("position.z", "", &t, &[100.0, 101.0]),
+        ])
+        .world_track()
+        .unwrap();
+        assert_eq!(track.z, vec![1.0, 2.0]);
+        assert_eq!(track.x, vec![5.0, 6.0]);
+        assert_eq!(track.y, vec![100.0, 101.0]);
     }
 
     #[test]

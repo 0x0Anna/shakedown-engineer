@@ -565,19 +565,27 @@ fn to_radians(c: &Channel, v: f64) -> f64 {
     }
 }
 
-/// Where the car's nose points according to the `heading` channel, in radians
-/// counter-clockwise from the map's `x` axis, without jumps at the wrap.
-/// `None` if there is no such channel or it never changes.
+/// Where the car's nose points according to the simulator, in radians
+/// counter-clockwise from the map's `x` axis, without jumps at the wrap:
+/// AC Rally's `heading`, or RBR's `yaw`. `None` if there is no such channel
+/// or it never changes.
 ///
 /// Only matches paths from world position or dead reckoning. A GPS map has
 /// its own axes.
 #[must_use]
 pub fn logged_direction(session: &Session, range: (f64, f64)) -> Option<Channel> {
     use std::f64::consts::{PI, TAU};
-    let heading = session.channels.get("heading").filter(|c| c.varies())?;
-    let (t, mut angle): (Vec<f64>, Vec<f64>) = clean(heading, range)
+    let get = |name: &str| session.channels.get(name).filter(|c| c.varies());
+    // NGP measures yaw clockwise from the car's Y axis, which points
+    // backwards. Other programs' `yaw` can mean anything, so its companion
+    // has to be there.
+    let ngp = || get("yaw").filter(|_| session.channels.contains_key("position.x"));
+    let (channel, offset) = get("heading")
+        .map(|c| (c, 0.0))
+        .or_else(|| ngp().map(|c| (c, PI)))?;
+    let (t, mut angle): (Vec<f64>, Vec<f64>) = clean(channel, range)
         .into_iter()
-        .map(|(t, v)| (t, -to_radians(heading, v)))
+        .map(|(t, v)| (t, offset - to_radians(channel, v)))
         .unzip();
     for i in 1..angle.len() {
         let turn = (angle[i] - angle[i - 1] + PI).rem_euclid(TAU) - PI;

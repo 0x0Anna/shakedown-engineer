@@ -6,12 +6,12 @@ use std::rc::Rc;
 use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
 use sde_app::{graph, timeline};
 use sde_gis::{svg_path_commands, TrackPath, Viewport};
-use sde_viz::draw::{self, Drawing, Part};
-use sde_viz::{Body, CarPose, Replay, Steering, WheelTravel, YawSource};
+use sde_viz::draw::{self, Axle, Drawing, Part};
+use sde_viz::{Body, CamberSource, CarPose, Replay, Steering, WheelTravel, YawSource};
 
 use super::{
-    current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, CarDrawingData,
-    MapMarkerData, ShapeData,
+    current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
+    CarDrawingData, MapMarkerData, ShapeData,
 };
 
 /// Size the map is drawn at; the panel shows it at exactly this size, which
@@ -149,7 +149,7 @@ fn clear(window: &AppWindow) {
     window.set_map_status_text("".into());
     window.set_car_top(drawing_data(None));
     window.set_car_side(drawing_data(None));
-    window.set_car_rear(drawing_data(None));
+    window.set_car_axles(model(vec![]));
     window.set_car_wheel_texts(model(vec![]));
     window.set_car_state_text("".into());
     window.set_car_note_text("".into());
@@ -242,9 +242,30 @@ impl CarPanel {
         let peak = self.replay.peak_travel_change_mm();
         window.set_car_top(drawing_data(pose.map(|p| draw::top(p, geometry, peak))));
         window.set_car_side(drawing_data(pose.and_then(|p| draw::side(p, geometry))));
-        window.set_car_rear(drawing_data(pose.and_then(|p| draw::rear(p, geometry))));
         let wheels = pose.and_then(|p| p.travel).map(wheel_texts);
         window.set_car_wheel_texts(model(wheels.unwrap_or_default()));
+        let axles = pose.map(|p| {
+            [(Axle::Front, "Front", 0), (Axle::Rear, "Rear", 2)]
+                .into_iter()
+                .filter_map(|(axle, name, left)| {
+                    let camber = p.camber?;
+                    let word = match camber.source {
+                        CamberSource::Recorded => "camber",
+                        CamberSource::EstimatedChange => "camber est.",
+                    };
+                    Some(AxleData {
+                        drawing: drawing_data(draw::axle(p, geometry, axle)),
+                        text: format!(
+                            "{name} {word} {} | {}",
+                            signed_degrees(camber.deg.0[left]),
+                            signed_degrees(camber.deg.0[left + 1])
+                        )
+                        .into(),
+                    })
+                })
+                .collect()
+        });
+        window.set_car_axles(model(axles.unwrap_or_default()));
         let Some(pose) = pose else {
             window.set_car_state_text("".into());
             window.set_car_note_text(
@@ -270,6 +291,12 @@ impl CarPanel {
                     geometry.wheelbase_mm,
                     draw::EXAGGERATION,
                 ));
+                notes.push(match pose.camber.map(|c| c.source) {
+                    Some(CamberSource::Recorded) => "Camber is as recorded, left | right.".into(),
+                    _ => "Camber is not recorded: this is the estimated change from level, \
+                          left | right, on a typical strut suspension."
+                        .into(),
+                });
                 notes.push(match baseline {
                     BaselineSource::Configured => "Level is the configured travel.".into(),
                     BaselineSource::Standstill => {
@@ -295,6 +322,16 @@ impl CarPanel {
     }
 }
 
+/// One decimal, without a sign once it rounds to zero.
+fn signed_degrees(deg: f64) -> String {
+    let text = format!("{deg:+.1}\u{b0}");
+    if text[1..].starts_with("0.0") {
+        text[1..].to_string()
+    } else {
+        text
+    }
+}
+
 /// FL, FR, RL, RR: recorded travel, and the change from level.
 fn wheel_texts(travel: WheelTravel) -> Vec<slint::SharedString> {
     let PerCorner(recorded) = travel.recorded_mm;
@@ -302,7 +339,11 @@ fn wheel_texts(travel: WheelTravel) -> Vec<slint::SharedString> {
     ["FL", "FR", "RL", "RR"]
         .into_iter()
         .zip(recorded.into_iter().zip(change))
-        .map(|(wheel, (mm, change))| format!("{wheel}\n{mm:.0} mm\n{change:+.0}").into())
+        .map(|(wheel, (mm, change))| {
+            // Rounded first, and without the sign zero may have.
+            let change = change.round() + 0.0;
+            format!("{wheel}\n{mm:.0} mm\n{change:+.0}").into()
+        })
         .collect()
 }
 
@@ -360,7 +401,7 @@ fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
             Part::Wheel => (rgb(16, 18, 22), rgb(150, 156, 170)),
             Part::Body => (rgb(47, 66, 94), rgb(78, 161, 255)),
             Part::Window => (rgb(24, 30, 40), rgb(78, 120, 170)),
-            Part::SuspensionLeg => (none, rgb(255, 158, 68)),
+            Part::Arm | Part::Strut => (none, rgb(255, 158, 68)),
             Part::TravelScale => (none, rgb(110, 116, 130)),
             Part::Travel => (rgb(255, 158, 68), none),
         };
@@ -380,6 +421,13 @@ fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn degrees_that_round_to_zero_have_no_sign() {
+        assert_eq!(signed_degrees(-0.04), "0.0\u{b0}");
+        assert_eq!(signed_degrees(-0.4), "-0.4\u{b0}");
+        assert_eq!(signed_degrees(1.26), "+1.3\u{b0}");
+    }
 
     #[test]
     fn texts_name_the_side_only_when_it_is_known() {

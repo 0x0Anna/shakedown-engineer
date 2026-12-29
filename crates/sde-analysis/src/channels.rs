@@ -90,6 +90,11 @@ pub enum WheelQuantity {
     TyreCoreTemp,
     /// Degrees Celsius.
     BrakeTemp,
+    /// Degrees, negative with the top of the wheel leaning inboard. No
+    /// supported game logs it yet: AC Rally has the channel but leaves it
+    /// zero, and RBR has none. The sign and reference (road or body) are to
+    /// be checked when one does.
+    Camber,
 }
 
 /// What a channel means, independent of what each simulator calls it.
@@ -150,6 +155,7 @@ impl fmt::Display for Role {
                     WheelQuantity::TyrePressure => "tyre pressure",
                     WheelQuantity::TyreCoreTemp => "tyre core temperature",
                     WheelQuantity::BrakeTemp => "brake temperature",
+                    WheelQuantity::Camber => "camber",
                 };
                 return write!(f, "{name} {}", corner.label());
             }
@@ -203,6 +209,10 @@ pub fn candidates(role: Role) -> Vec<String> {
     fixed.iter().map(ToString::to_string).collect()
 }
 
+/// NGP logs the length of the strut rather than its compression, so it gets
+/// smaller as the wheel moves up.
+const NGP_STRUT_LENGTH: &str = ".deflection";
+
 fn wheel_candidates(quantity: WheelQuantity, corner: Corner) -> Vec<String> {
     let base = match quantity {
         WheelQuantity::SuspensionTravel => "suspension_travel",
@@ -213,6 +223,7 @@ fn wheel_candidates(quantity: WheelQuantity, corner: Corner) -> Vec<String> {
         WheelQuantity::TyrePressure => "wheel_pressure",
         WheelQuantity::TyreCoreTemp => "tyre_core_temp",
         WheelQuantity::BrakeTemp => "brake_temp",
+        WheelQuantity::Camber => "camber_rad",
     };
     let acr = corner.label();
     let mut names = vec![
@@ -223,6 +234,8 @@ fn wheel_candidates(quantity: WheelQuantity, corner: Corner) -> Vec<String> {
         WheelQuantity::SuspensionTravel => {
             let iracing = ["LF", "RF", "LR", "RR"][corner as usize];
             names.push(format!("{iracing}shockDefl"));
+            let ngp = ["LF", "RF", "LB", "RB"][corner as usize];
+            names.push(format!("{ngp}{NGP_STRUT_LENGTH}"));
         }
         WheelQuantity::BrakeTemp => {
             let ngp = ["LF", "RF", "LB", "RB"][corner as usize];
@@ -372,13 +385,18 @@ impl<'a> Resolver<'a> {
             }
         })?;
 
+        let scale = if channel.name.ends_with(NGP_STRUT_LENGTH) {
+            -conversion.scale
+        } else {
+            conversion.scale
+        };
         let mut timecodes = Vec::with_capacity(channel.timecodes.len());
         let mut values = Vec::with_capacity(channel.timecodes.len());
         let mut last = f64::NEG_INFINITY;
         for (&t, &v) in channel.timecodes.iter().zip(&channel.values) {
             if t.is_finite() && t > last && v.is_finite() {
                 timecodes.push(t);
-                values.push(v * conversion.scale + conversion.offset);
+                values.push(v * scale + conversion.offset);
                 last = t;
             }
         }
@@ -522,6 +540,11 @@ fn convert(role: Role, label: &str, m: Magnitude) -> Result<Conversion, String> 
                 _ => to(Unit::Newtons, 1.0),
             },
             WheelQuantity::SlipRatio => to(Unit::Ratio, if label == "%" { 0.01 } else { 1.0 }),
+            WheelQuantity::Camber => match label {
+                "deg" => to(Unit::Degrees, 1.0),
+                "rad" => to(Unit::Degrees, 1f64.to_degrees()),
+                _ => return Err("camber without a unit".into()),
+            },
             // Radian slip angles are bounded by pi/2. A rally car whose slip
             // never passes 1.6 degrees anywhere does not exist.
             WheelQuantity::SlipAngle => match label {
@@ -622,6 +645,25 @@ mod tests {
             assert!((s.values[1] + 28.647_889).abs() < 1e-5, "{s:?}");
         }
         assert!(old.note.is_some() && rad.note.is_none());
+    }
+
+    #[test]
+    fn rbr_strut_length_becomes_compression() {
+        // Metres without a label; the wheel moves up by 20 mm.
+        let s = resolve("LF.deflection", "", &[-0.055, -0.075], TRAVEL).unwrap();
+        assert_eq!(s.unit, Unit::Millimetres);
+        assert!((s.values[1] - s.values[0] - 20.0).abs() < 1e-9, "{s:?}");
+    }
+
+    #[test]
+    fn camber_is_no_data_until_the_game_fills_it_in() {
+        let role = Role::Wheel(WheelQuantity::Camber, Corner::FrontLeft);
+        let camber = |v: &[f64]| resolve("camber_rad_FL", "rad", v, role);
+        assert!(matches!(
+            camber(&[0.0, 0.0]),
+            Err(AnalysisError::NoData { .. })
+        ));
+        assert!((camber(&[-0.05]).unwrap().values[0] + 2.864_789).abs() < 1e-5);
     }
 
     #[test]

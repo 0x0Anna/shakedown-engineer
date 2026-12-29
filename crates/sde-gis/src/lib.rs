@@ -27,6 +27,9 @@
 //! direction negated (it grows clockwise). `tests/acr_fixture.rs` keeps both
 //! checks. Nothing says which way is north, so the map is not a compass.
 //!
+//! RBR's world is Z-up and right-handed, so X goes across and Y up. Its axes and
+//! `yaw` come from other programs' descriptions, not from a capture checked here.
+//!
 //! # Distance
 //!
 //! [`TrackPoint::distance_m`] is measured along the plotted line, on the
