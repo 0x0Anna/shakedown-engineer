@@ -1,7 +1,6 @@
 //! RBR/RSF install-root path discovery and configuration.
 //!
-//! Per `PROJECT_PLAN.md`'s "Install-path discovery and configuration" design
-//! note: in a normal user environment the app is pointed at one RBR install
+//! In a normal user environment the app is pointed at one RBR install
 //! root (e.g. `C:\Richard Burns Rally\`), and every other location the app
 //! needs is *inferred* from it, with each individually *overridable* (a
 //! user's `Plugins\NGP\telemetry\` might live on a different drive, a
@@ -99,7 +98,7 @@ impl InstallConfig {
 }
 
 /// Every location the app needs, resolved from an [`InstallConfig`]. See
-/// `PROJECT_PLAN.md`'s path table for the source of each mapping.
+/// `docs/FORMATS.md`'s path table for the source of each mapping.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallPaths {
     pub root: PathBuf,

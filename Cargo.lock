@@ -4264,6 +4264,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sde-analysis"
+version = "0.1.0"
+dependencies = [
+ "sde-core",
+]
+
+[[package]]
 name = "sde-app"
 version = "0.1.0"
 dependencies = [
@@ -4281,6 +4288,7 @@ version = "0.1.0"
 dependencies = [
  "sde-acr",
  "sde-core",
+ "sde-gis",
  "sde-setup",
 ]
 
@@ -4294,6 +4302,13 @@ dependencies = [
  "sde-shtep",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sde-gis"
+version = "0.1.0"
+dependencies = [
+ "sde-core",
 ]
 
 [[package]]
@@ -4340,6 +4355,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sde-workbook"
+version = "0.1.0"
+dependencies = [
+ "sde-acr",
+ "sde-setup",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

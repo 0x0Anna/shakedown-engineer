@@ -3,7 +3,7 @@
 //! dataclass shape (see PROJECT_PLAN.md).
 //!
 //! This crate has no GUI dependency and stays that way per the
-//! workspace's modularity principles — only `sde-app` (not yet built)
+//! workspace's modularity principles — only `sde-app`
 //! is allowed to depend on Slint.
 
 // clippy::pedantic/nursery notes (not part of the default lint set the
@@ -16,12 +16,29 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+pub mod compare;
+pub mod distance;
+pub mod export;
 pub mod mathexpr;
+pub mod position;
+pub mod sampling;
+pub mod stage;
 
+mod load;
+#[cfg(test)]
+mod test_util;
+
+pub use distance::DERIVED_DISTANCE_CHANNEL;
+pub use load::LoadError;
+pub use position::WorldTrack;
 pub use sde_acr::AcrError;
 pub use sde_ibt::IbtError;
 pub use sde_motec::{LdError, TimePenalty};
 pub use sde_shtep::ShtepError;
+pub use stage::{RunEnd, StageWindow};
+
+use distance::resolve_distance;
+use sampling::SPEED_CHANNEL_NAMES;
 
 /// A single telemetry channel. Field names mirror TDA's `Channel`
 /// dataclass (`data/base.py`).
@@ -112,31 +129,11 @@ pub struct KeyChannelMap {
     pub long: Option<String>,
     pub alt: Option<String>,
     /// A monotonically-increasing-within-a-lap distance channel (e.g.
-    /// iRacing's `LapDist`, meters from the current lap/stage start), if
-    /// present — see [`DISTANCE_CHANNEL_NAMES`]. Backs `sde-app`'s
-    /// distance x-axis mode (PROJECT_PLAN.md's "UI/UX direction" design
-    /// note, principle 3).
+    /// iRacing's `LapDist`, meters from the current lap/stage start). When
+    /// the recording has none that varies, this is one integrated from speed;
+    /// see [`Session::distance_is_derived`]. Backs `sde-app`'s
+    /// distance x-axis mode (PROJECT_PLAN.md's UI principle 3).
     pub distance: Option<String>,
-}
-
-/// Channel names observed to carry a lap/stage-relative distance signal
-/// across different exporters, checked in order. iRacing's IBT format
-/// exposes `LapDist` directly (meters, resets to 0 each lap — see
-/// `sde_ibt`'s findings in PROJECT_PLAN.md); `"Distance"` is the more
-/// generic name real MoTeC hardware/software tends to use. Neither
-/// project's MoTeC reference oracle (`TrackDataAnalysis`) special-cases a
-/// distance channel by name the way it does `Beacon`, so this list is a
-/// best-effort guess pending a confirmed real-hardware example — same
-/// caveat as [`BEACON_CHANNEL_NAMES`]'s ACC-only validation.
-const DISTANCE_CHANNEL_NAMES: &[&str] = &["LapDist", "Distance", "LapDistance_m"];
-
-/// Look up the first name from [`DISTANCE_CHANNEL_NAMES`] present in
-/// `channels`, shared by every format's `Session` loader.
-fn find_distance_channel(channels: &HashMap<String, Channel>) -> Option<String> {
-    DISTANCE_CHANNEL_NAMES
-        .iter()
-        .find(|name| channels.contains_key(**name))
-        .map(|name| (*name).to_string())
 }
 
 /// A parsed telemetry session. Mirrors TDA's `LogFile` dataclass:
@@ -195,18 +192,20 @@ impl Session {
     /// Build a `Session` from an already-parsed `sde_ibt::IbtFile`.
     #[must_use]
     pub fn from_ibt_file(ibt_file: sde_ibt::IbtFile) -> Self {
-        let channels: HashMap<String, Channel> = ibt_file
+        let mut channels: HashMap<String, Channel> = ibt_file
             .channels
             .into_iter()
             .map(|c| (c.name.clone(), Channel::from(c)))
             .collect();
 
+        let speed = has(&channels, "Speed");
+        let distance = resolve_distance(&mut channels, speed.as_deref());
         let key_channel_map = KeyChannelMap {
-            speed: has(&channels, "Speed"),
+            speed,
             lat: has(&channels, "Lat"),
             long: has(&channels, "Lon"),
             alt: has(&channels, "Alt"),
-            distance: find_distance_channel(&channels),
+            distance,
         };
 
         let end_time = channels
@@ -249,7 +248,7 @@ impl Session {
     /// Build a `Session` from an already-parsed `sde_shtep::ShtepFile`.
     #[must_use]
     pub fn from_shtep_file(shtep_file: sde_shtep::ShtepFile) -> Self {
-        let channels: HashMap<String, Channel> = shtep_file
+        let mut channels: HashMap<String, Channel> = shtep_file
             .channels
             .into_iter()
             .map(|c| (c.name.clone(), Channel::from(c)))
@@ -258,12 +257,14 @@ impl Session {
         // `SCHEMA.md` has no GPS lat/long channels (only world-space
         // Pos*_m, which `KeyChannelMap` has no slot for yet), so `lat`/
         // `long`/`alt` stay `None` for every `shtep` session.
+        let speed = has(&channels, "Speed_kmh");
+        let distance = resolve_distance(&mut channels, speed.as_deref());
         let key_channel_map = KeyChannelMap {
-            speed: has(&channels, "Speed_kmh"),
+            speed,
             lat: None,
             long: None,
             alt: None,
-            distance: find_distance_channel(&channels),
+            distance,
         };
 
         let end_time = channels
@@ -316,24 +317,23 @@ impl Session {
     /// Build a `Session` from an already-parsed `sde_acr::AcrFile`.
     #[must_use]
     pub fn from_acr_file(acr_file: sde_acr::AcrFile) -> Self {
-        let channels: HashMap<String, Channel> = acr_file
+        let mut channels: HashMap<String, Channel> = acr_file
             .channels
             .into_iter()
             .map(|c| (c.name.clone(), Channel::from(c)))
             .collect();
 
-        // The CSV has no GPS lat/long (ACC/AC Rally physics exposes only
-        // world/local-space position, e.g. `car_pos_x/y/z`, which
-        // `KeyChannelMap` has no slot for yet — same gap `sde-shtep` has),
-        // and no distance channel among the currently supported fields
-        // (see `docs/FIELDS.md`) — `distance` stays `None` rather than
-        // guessing at a scalar that isn't actually exported.
+        // No GPS here: ACC/AC Rally physics exposes only world-space
+        // position (see `Session::world_track`). Exports without
+        // `distance_traveled` get a distance integrated from speed.
+        let speed = has(&channels, "speed_kmh");
+        let distance = resolve_distance(&mut channels, speed.as_deref());
         let key_channel_map = KeyChannelMap {
-            speed: has(&channels, "speed_kmh"),
+            speed,
             lat: None,
             long: None,
             alt: None,
-            distance: find_distance_channel(&channels),
+            distance,
         };
 
         let end_time = channels
@@ -345,10 +345,13 @@ impl Session {
         // single ACC/AC Rally session — like a rally stage, there's no
         // in-file lap-boundary channel to split on (same reasoning
         // `Session::from_shtep_file` applies to its own `"stage"` case),
-        // so the whole recording is treated as one lap.
+        // so the whole recording is treated as one lap. The driven part of
+        // it is available from `Session::stage_window`.
         let laps = boundaries_to_laps(&[0.0, end_time]);
 
-        let mut metadata = HashMap::new();
+        // Preamble rows without a field of their own, such as an absolute
+        // recording start, are passed on under the exporter's own key.
+        let mut metadata = acr_file.extra_metadata;
         metadata.insert("Venue".to_string(), acr_file.venue);
         metadata.insert("Vehicle".to_string(), acr_file.vehicle);
         metadata.insert("Driver".to_string(), acr_file.driver);
@@ -369,18 +372,22 @@ impl Session {
     }
 
     fn from_ld_file_and_ldx(ld_file: sde_motec::LdFile, ldx: Option<sde_motec::LdxFile>) -> Self {
-        let channels: HashMap<String, Channel> = ld_file
+        let mut channels: HashMap<String, Channel> = ld_file
             .channels
             .into_iter()
             .map(|c| (c.name.clone(), Channel::from(c)))
             .collect();
 
+        let speed = SPEED_CHANNEL_NAMES
+            .iter()
+            .find_map(|name| has(&channels, name));
+        let distance = resolve_distance(&mut channels, speed.as_deref());
         let key_channel_map = KeyChannelMap {
-            speed: has(&channels, "Ground Speed"),
+            speed,
             lat: has(&channels, "GPS Latitude"),
             long: has(&channels, "GPS Longitude"),
             alt: has(&channels, "Altitude"),
-            distance: find_distance_channel(&channels),
+            distance,
         };
 
         let end_time = channels

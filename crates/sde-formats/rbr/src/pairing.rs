@@ -6,12 +6,12 @@
 //! `telemetry-NGP-Car_<slot>-<car>-Stage_<id>-<export timestamp>`, while a
 //! replay's `.ini` lives under `Replays\`, named
 //! `<driver>_rsf_<type>_<stage>_<time>_<carslot>` — no shared stem to match
-//! on (see `PROJECT_PLAN.md`'s "Install-path discovery" design note).
+//! on (see `docs/FORMATS.md`).
 //!
 //! What *is* shared is timing: the `.ld` is produced by exporting/
 //! converting shortly after a run finishes and its replay files are
-//! written. Confirmed against two real captures (`PROJECT_PLAN.md`'s "RSF
-//! real-capture validation" section): each run's `.ld` modification time
+//! written. Confirmed against two real captures (see
+//! `docs/FORMATS.md`): each run's `.ld` modification time
 //! trails its `.ini`'s by well under a minute (6s and 41s in the two
 //! samples), while the two *different* runs in that same capture are ~7
 //! minutes apart. Nearest-modification-time-within-a-generous-window is

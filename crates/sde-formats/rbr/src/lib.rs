@@ -22,8 +22,7 @@
 //! - [`setup`] — the `.lsp` car setup sheet RBR writes into
 //!   `SavedGames\`, which the replay `.ini` names for each run.
 //!
-//! Planned (see PROJECT_PLAN.md's "RSF real-capture validation" section
-//! for the reverse-engineering notes): the pacenote `.ini` and the `.rpl`
+//! Planned (see `docs/FORMATS.md` for the reverse-engineering notes): the pacenote `.ini` and the `.rpl`
 //! replay frame stream.
 
 // clippy::pedantic/nursery notes, matching the convention in `sde-motec`:

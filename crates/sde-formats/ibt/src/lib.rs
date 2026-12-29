@@ -12,13 +12,12 @@
 //!
 //! The binary layout (fixed header, variable-header array, strided
 //! sample buffer, trailing session-info YAML block) is documented in
-//! full in `PROJECT_PLAN.md`'s "IBT (iRacing) format findings" section,
+//! `docs/FORMATS.md`,
 //! cross-checked against a real `.ibt` capture before this was written.
 //! Lap splitting and GPS zero-filtering are ported from
-//! `TrackDataAnalysis/data/iracing.py`'s `_find_laps`/`_filter_gps`; see
-//! that section for why lap splitting lives in `sde-core` instead of
-//! here (matching the MoTeC crate split) while GPS filtering stays in
-//! this crate.
+//! `TrackDataAnalysis/data/iracing.py`'s `_find_laps`/`_filter_gps`. Lap
+//! splitting lives in `sde-core` because laps are shared across formats;
+//! GPS filtering stays here because it fixes this format's own data.
 
 // See sde-motec's lib.rs for why these two pedantic/nursery lints are
 // allowed crate-wide (doc comments deliberately mention proper nouns and
@@ -69,7 +68,7 @@ pub struct IbtChannel {
 /// Metadata mirroring the small set of fields `TrackDataAnalysis`'s
 /// `iracing.py` oracle actually reads out of the session-info YAML block
 /// and the binary header — not a full model of iRacing's much larger
-/// session-info schema (see `PROJECT_PLAN.md`).
+/// session-info schema.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IbtMetadata {
     /// Formatted `MM/DD/YYYY`, from the header's `session_start_date`
@@ -146,14 +145,19 @@ pub fn parse_bytes(data: &[u8], file_name: impl Into<String>) -> Result<IbtFile,
     let record_count = usize::try_from(header.session_record_count.max(0)).unwrap_or(0);
     let buf_len = usize::try_from(header.buf_len.max(0)).unwrap_or(0);
     let buf_offset = usize::try_from(header.var_buf[0].buf_offset.max(0)).unwrap_or(0);
-    let sample_len = buf_len * record_count;
-    let samples =
-        data.get(buf_offset..buf_offset + sample_len)
-            .ok_or(IbtError::TruncatedSampleBuffer {
-                offset: buf_offset,
-                len: sample_len,
-                file_len: data.len(),
-            })?;
+    // Records of no length would let a damaged count through unchecked.
+    let sample_len = if buf_len == 0 && record_count > 0 {
+        usize::MAX
+    } else {
+        buf_len.saturating_mul(record_count)
+    };
+    let samples = data
+        .get(buf_offset..buf_offset.saturating_add(sample_len))
+        .ok_or(IbtError::TruncatedSampleBuffer {
+            offset: buf_offset,
+            len: sample_len,
+            file_len: data.len(),
+        })?;
 
     let tick_rate = header.tick_rate.max(1);
     // `record_count` (samples per channel) is realistically in the tens
@@ -164,7 +168,7 @@ pub fn parse_bytes(data: &[u8], file_name: impl Into<String>) -> Result<IbtFile,
         .collect();
 
     let num_vars = header.num_vars.max(0);
-    let mut channels = Vec::with_capacity(usize::try_from(num_vars).unwrap_or(0));
+    let mut channels = Vec::new();
     for i in 0..num_vars {
         let offset =
             header.var_header_offset as usize + usize::try_from(i).unwrap_or(0) * VAR_HEADER_LEN;
@@ -440,6 +444,26 @@ mod date_tests {
         let (date, time) = format_log_date_time(1_785_186_986);
         assert_eq!(date, "07/27/2026");
         assert_eq!(time, "21:16:26");
+    }
+
+    /// Counts of a damaged header must not decide how much is allocated.
+    #[test]
+    fn huge_counts_in_a_damaged_header_are_errors() {
+        let good = include_bytes!("../tests/fixtures/synthetic.ibt");
+        for damage in [
+            &[(24_usize, i32::MAX)][..],
+            &[(36, i32::MAX), (140, i32::MAX)],
+            &[(36, 0), (140, i32::MAX)],
+        ] {
+            let mut data = good.to_vec();
+            for (offset, value) in damage {
+                data[*offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            assert!(
+                super::parse_bytes(&data, "damaged.ibt").is_err(),
+                "{damage:?}"
+            );
+        }
     }
 
     #[test]

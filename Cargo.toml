@@ -8,6 +8,9 @@ members = [
     "crates/sde-formats/acr",
     "crates/sde-core",
     "crates/sde-setup",
+    "crates/sde-analysis",
+    "crates/sde-gis",
+    "crates/sde-workbook",
     "crates/sde-cli",
     "crates/sde-app",
 ]

@@ -109,6 +109,10 @@ pub struct AcrFile {
     /// already carries the real per-sample time, so nothing here depends
     /// on this being right.
     pub sample_rate_hz: Option<f64>,
+    /// Every other non-empty `"key","value"` preamble row, keyed as
+    /// exported, except the fixed MoTeC boilerplate. Newer exports may put
+    /// an absolute recording start here.
+    pub extra_metadata: HashMap<String, String>,
     /// Channels in the CSV names row's column order (minus `Time`).
     pub channels: Vec<AcrChannel>,
     pub file_name: String,
@@ -155,7 +159,7 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
     let first_line = lines.next().ok_or_else(|| AcrError::EmptyFile {
         file_name: file_name.clone(),
     })?;
-    let first_fields = split_quoted_row(first_line);
+    let first_fields = split_metadata_row(first_line);
     if first_fields.first().map(String::as_str) != Some("Format")
         || first_fields.get(1).map(String::as_str) != Some("MoTeC CSV File")
     {
@@ -177,7 +181,7 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
 
     let mut names: Option<Vec<String>> = None;
     for line in lines.by_ref() {
-        let fields = split_quoted_row(line);
+        let fields = split_metadata_row(line);
         if fields.first().map(String::as_str) == Some("Time") {
             names = Some(fields);
             break;
@@ -220,6 +224,11 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
         let time_ms = time_s * 1000.0;
 
         for (col_idx, field) in fields.iter().enumerate().skip(1) {
+            // Blank means no reading (e.g. no graphics-page data yet for
+            // `distance_traveled`): that channel just lacks this sample.
+            if field.is_empty() {
+                continue;
+            }
             let value: f64 = field.parse().map_err(|_| AcrError::MalformedNumber {
                 file_name: file_name.clone(),
                 column: names[col_idx].clone(),
@@ -248,25 +257,57 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
         })
         .collect();
 
+    let sample_rate_hz = metadata.get("Sample Rate").and_then(|v| v.parse().ok());
+    let mut take = |key: &str| metadata.remove(key).unwrap_or_default();
+    let venue = take("Venue");
+    let vehicle = take("Vehicle");
+    let driver = take("Driver");
+    let log_date = take("Log Date");
+    let log_time = take("Log Time");
+    metadata.retain(|key, value| !value.is_empty() && !BOILERPLATE_KEYS.contains(&key.as_str()));
+
     Ok(AcrFile {
-        venue: metadata.remove("Venue").unwrap_or_default(),
-        vehicle: metadata.remove("Vehicle").unwrap_or_default(),
-        driver: metadata.remove("Driver").unwrap_or_default(),
-        log_date: metadata.remove("Log Date").unwrap_or_default(),
-        log_time: metadata.remove("Log Time").unwrap_or_default(),
-        sample_rate_hz: metadata.get("Sample Rate").and_then(|v| v.parse().ok()),
+        venue,
+        vehicle,
+        driver,
+        log_date,
+        log_time,
+        sample_rate_hz,
+        extra_metadata: metadata,
         channels,
         file_name,
     })
 }
 
-/// Split one `"a","b","c"` CSV row into its unquoted fields. Safe to do
-/// naively (`split(',')` then trim one layer of `"`) because
-/// `motec_csv.rs`'s writer (`quote_row`) unconditionally wraps every
-/// field in quotes with no internal escaping — its own fields (numbers,
-/// short fixed strings like `"MoTeC CSV File"`/`"acr_recorder export"`)
-/// never themselves contain a `,` or `"`, so there's nothing here for a
-/// real escaping scheme to protect against.
+/// Preamble keys that carry nothing about the recording beyond what
+/// [`AcrFile`]'s own fields and the timecodes say.
+const BOILERPLATE_KEYS: &[&str] = &["Format", "Sample Rate", "Range", "Beacon Markers"];
+
+/// Split a preamble row, honouring quotes: track and car names can contain a
+/// comma, or a `"` written as `""`.
+fn split_metadata_row(line: &str) -> Vec<String> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                fields.last_mut().into_iter().for_each(|f| f.push('"'));
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(String::new()),
+            _ => fields.last_mut().into_iter().for_each(|f| f.push(c)),
+        }
+    }
+    fields
+}
+
+/// Split one `"a","b","c"` data row into its unquoted fields. Safe to do
+/// naively (`split(',')` then trim one layer of `"`) because the exporter
+/// wraps every field in quotes and these are all numbers, so none contains a
+/// `,` or `"`. This runs for every sample, so it stays simpler than
+/// [`split_metadata_row`].
 fn split_quoted_row(line: &str) -> Vec<String> {
     line.split(',')
         .map(|f| f.trim_matches('"').to_string())
@@ -473,5 +514,27 @@ mod tests {
         let file = parse_str(text, "test.csv").unwrap();
         assert_eq!(file.venue, "AC Rally");
         assert_eq!(file.channels.len(), 1);
+        assert_eq!(file.extra_metadata.len(), 1);
+        assert_eq!(file.extra_metadata["Extra Future Field"], "some value");
+    }
+
+    #[test]
+    fn real_names_with_commas_and_quotes_and_blank_cells_are_accepted() {
+        let text = concat!(
+            "\"Format\",\"MoTeC CSV File\"\n",
+            "\"Venue\",\"Hafren, North\"\n",
+            "\"Vehicle\",\"Fabia \"\"RS\"\" Rally2\"\n",
+            "\"Time\",\"gear\",\"distance_traveled\"\n",
+            "\"s\",\"\",\"m\"\n",
+            "\"0.000000\",\"1\",\"\"\n",
+            "\"0.010000\",\"1\",\"2.5\"\n",
+        );
+        let file = parse_str(text, "test.csv").unwrap();
+        assert_eq!(file.venue, "Hafren, North");
+        assert_eq!(file.vehicle, "Fabia \"RS\" Rally2");
+        assert_eq!(file.channel("gear").unwrap().values.len(), 2);
+        let distance = file.channel("distance_traveled").unwrap();
+        assert_eq!(distance.timecodes, vec![10.0]);
+        assert_eq!(distance.values, vec![2.5]);
     }
 }

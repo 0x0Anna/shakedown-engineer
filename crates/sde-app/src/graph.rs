@@ -252,9 +252,8 @@ pub fn build_plot(
     })
 }
 
-/// Which quantity a dock's graphs use for the horizontal axis. See the
-/// "UI/UX direction: telemetry dashboard, reimagined" design note in
-/// PROJECT_PLAN.md (principle 3): distance is the primary axis for
+/// Which quantity a dock's graphs use for the horizontal axis. See
+/// PROJECT_PLAN.md's UI principle 3: distance is the primary axis for
 /// rally/hillclimb content — stage position is comparable across runs
 /// even when pace (and therefore elapsed time at a given point) differs,
 /// unlike time. Lap/zoom *selection* stays entirely time-based
@@ -814,8 +813,7 @@ pub fn pick_default_channel(session: &sde_core::Session) -> Option<&Channel> {
 ///
 /// The RSF/NGP names (`speed`, `engineRotation`, `throttle`, `brake`,
 /// `gear`, `steering`) are confirmed against a real capture's channel list
-/// (`.sample-data/RBR/…/Run1/motec/*.ld`, see PROJECT_PLAN.md's "RSF
-/// real-capture validation" section) — before these were added, a loaded
+/// (`.sample-data/RBR/…/Run1/motec/*.ld`, see `docs/FORMATS.md`) — before these were added, a loaded
 /// RSF session matched none of the other formats' names and fell all the
 /// way through to [`pick_default_channel`]'s single-channel fallback,
 /// which is the "only shows one panel" bug this list closes for that
@@ -1078,12 +1076,15 @@ const STANDARD_GRAVITY: f64 = 9.806_65;
 /// `vecRelativeLinearAcceleration.*` — real-capture investigation found
 /// those channels reading implausible magnitudes (on the order of 3000)
 /// suggesting an unresolved unit/scale bug in that exporter. Not safe to
-/// plot as g until that's separately investigated; see the "Follow-up
-/// roadmap" note in PROJECT_PLAN.md.
+/// plot as g until that's separately investigated; see `docs/FORMATS.md`.
 const LAT_G_CANDIDATES: &[&str] = &["g_force_x", "G Force Lat", "LatAccel", "GForceX"];
 
 /// Candidate longitudinal-g channel names — see [`LAT_G_CANDIDATES`].
-const LONG_G_CANDIDATES: &[&str] = &["g_force_y", "G Force Long", "LongAccel", "GForceY"];
+///
+/// ACR/ACC is Y-up, so its longitudinal axis is `g_force_z`; `g_force_y` is
+/// *vertical*. Checked against the real AC Rally capture, where `g_force_z`
+/// follows the rate of change of speed and `g_force_y` does not.
+const LONG_G_CANDIDATES: &[&str] = &["g_force_z", "G Force Long", "LongAccel", "GForceY"];
 
 /// Resolve `(lat_channel_name, long_channel_name)` for a new g-g circle
 /// dock, or `None` if `session` has neither a recognized lateral nor
@@ -1249,8 +1250,8 @@ pub fn filter_channel_names(names: &[String], query: &str) -> Vec<String> {
 /// always correspond for `i >= 1`.
 ///
 /// A session with exactly one lap — a single continuous stage/hillclimb
-/// run, not a lap-timed circuit (see PROJECT_PLAN.md's "UI/UX direction"
-/// design note, principle 4: "Run", not "Lap", as the primary unit) —
+/// run, not a lap-timed circuit (see PROJECT_PLAN.md's UI principle 4:
+/// "Run", not "Lap", as the primary unit) —
 /// gets one label, `"Full Run (…s)"`, instead of the redundant `["All",
 /// "Lap 1 (…s)"]` pair a lap-assuming picker would show for the exact
 /// same range twice. `index 0` still means "the whole session" either
@@ -2466,10 +2467,16 @@ mod tests {
 
     #[test]
     fn resolve_gg_channel_names_prefers_acr_style_names() {
-        let session = session_with(vec![stub_channel("g_force_x"), stub_channel("g_force_y")]);
+        // All three axes are present in a real export; the vertical one
+        // (`g_force_y`) must not be mistaken for the longitudinal one.
+        let session = session_with(vec![
+            stub_channel("g_force_x"),
+            stub_channel("g_force_y"),
+            stub_channel("g_force_z"),
+        ]);
         assert_eq!(
             resolve_gg_channel_names(&session),
-            Some(("g_force_x".to_string(), "g_force_y".to_string()))
+            Some(("g_force_x".to_string(), "g_force_z".to_string()))
         );
     }
 

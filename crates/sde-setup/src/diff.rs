@@ -3,8 +3,7 @@
 //! The output keeps only what *differs*, grouped the same way the sheets
 //! are: a 274-entry RBR setup differs in 73 values between the two real
 //! sample runs, and showing all 274 to surface those 73 is exactly the
-//! flat property dump PROJECT_PLAN.md's UI/UX design note (principle 6)
-//! rejects.
+//! flat property dump PROJECT_PLAN.md's UI principle 6 rejects.
 //!
 //! Entries are matched by key within a group, and groups by key — never
 //! by position, since two sheets from different sim/plugin versions can

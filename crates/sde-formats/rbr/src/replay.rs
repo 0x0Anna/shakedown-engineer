@@ -8,8 +8,7 @@
 //! are comparable — this can.
 //!
 //! Field names and groupings below follow the file's own `[Replay]` keys
-//! (see `PROJECT_PLAN.md`'s "RSF real-capture validation" section for a
-//! full sample). Everything is optional: these files are written by
+//! (see `docs/FORMATS.md`). Everything is optional: these files are written by
 //! several NGPCarMenu/RSF versions and older ones omit fields.
 
 use std::collections::BTreeMap;

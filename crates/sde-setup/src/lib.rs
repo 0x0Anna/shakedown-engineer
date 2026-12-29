@@ -1,6 +1,5 @@
-//! Sim-agnostic car setup sheet model, and a diff between two setups
-//! (milestone 6 in PROJECT_PLAN.md — the first feature in this workspace
-//! that isn't a port of `TrackDataAnalysis`).
+//! Sim-agnostic car setup sheet model, and a diff between two
+//! setups.
 //!
 //! The model is deliberately *descriptive*, not prescriptive: a [`Setup`]
 //! is an ordered list of named groups of named entries, not a fixed struct

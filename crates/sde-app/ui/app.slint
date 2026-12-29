@@ -567,7 +567,10 @@ export component AppWindow inherits Window {
     callback zoom-scrolled(float, float, float); // delta-x, delta-y, cursor fraction
     callback zoom-reset();
     callback axis-mode-toggled(); // flips between Time and Distance
-    callback open-setup(); // pick a .lsp to show as the current run's setup
+    in property <[string]> saved-setup-labels: []; // every setup in the opened AC Rally save; empty otherwise
+    in property <int> saved-setup-index: -1; // the one shown (or, while comparing, compared against)
+    callback saved-setup-selected(int); // index into saved-setup-labels
+    callback open-setup(); // pick a .lsp or .sav to show as the current run's setup
     callback compare-setup(); // pick a .lsp to diff the current setup against
     callback setup-comparison-cleared(); // back to showing the single sheet
 
@@ -1194,6 +1197,12 @@ export component AppWindow inherits Window {
                             text: "Stop comparing";
                             clicked => { root.setup-comparison-cleared(); }
                         }
+                    }
+
+                    if root.saved-setup-labels.length > 0: ComboBox {
+                        model: root.saved-setup-labels;
+                        current-index: root.saved-setup-index;
+                        selected => { root.saved-setup-selected(self.current-index); }
                     }
 
                     ListView {

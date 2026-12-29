@@ -13,7 +13,16 @@ path = "src/main.rs"
 name = "diff_setups"
 path = "src/bin/diff_setups.rs"
 
+[[bin]]
+name = "compare_runs"
+path = "src/bin/compare_runs.rs"
+
+[[bin]]
+name = "track_map"
+path = "src/bin/track_map.rs"
+
 [dependencies]
 sde-acr = { path = "../sde-formats/acr" }
 sde-core = { path = "../sde-core" }
+sde-gis = { path = "../sde-gis" }
 sde-setup = { path = "../sde-setup" }

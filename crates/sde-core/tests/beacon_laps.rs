@@ -1,6 +1,6 @@
 //! Verifies `Session::load_motec` derives lap boundaries from a `Beacon`
 //! channel via the state machine ported from TDA's `data/motec.py`
-//! `MOTEC()` (see PROJECT_PLAN.md, milestone 1 notes).
+//! `MOTEC()` (see `docs/FORMATS.md`).
 //!
 //! Fixture: `crates/sde-formats/motec/tests/fixtures/synthetic_with_laps.ld`,
 //! generated the same way as the milestone-1 `synthetic.ld` fixture (via

@@ -6,8 +6,7 @@
 //! only known once the header/var-headers are read), so that part is
 //! decoded by hand in `lib.rs` instead.
 //!
-//! Byte offsets are documented in full in `PROJECT_PLAN.md`'s "IBT
-//! (iRacing) format findings" section, cross-checked against a real
+//! Byte offsets are documented in `docs/FORMATS.md`, cross-checked against a real
 //! `.ibt` capture before this was written.
 
 use binrw::binrw;
@@ -63,7 +62,7 @@ pub struct RawVarHeader {
     /// Byte offset of this variable within each sample record.
     pub offset: i32,
     /// Array length for vector variables. Ignored when decoding, matching
-    /// the oracle (see `PROJECT_PLAN.md`) — only element 0 is read.
+    /// the oracle (see `docs/FORMATS.md`) — only element 0 is read.
     pub count: i32,
     pub count_as_time: u8,
     pub _pad: [u8; 3],

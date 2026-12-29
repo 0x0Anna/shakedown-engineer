@@ -11,7 +11,7 @@
 //!
 //! The binary layout and the physical-value conversion formula
 //! (`value = raw * mul / (scale * 10^dec_pts) + offset`) are documented
-//! in `PROJECT_PLAN.md`'s "Validation findings" section; that formula is
+//! in `docs/FORMATS.md`; that formula is
 //! `TrackDataAnalysis`'s (not `ldparser`'s — the two differ whenever
 //! `shift`/`offset != 0`).
 
@@ -519,7 +519,7 @@ fn decode_channel(data: &[u8], record: &RawChannelRecord) -> Result<LdChannel, L
             file_len: data.len(),
         })?;
 
-    // TDA's formula (see PROJECT_PLAN.md "Conversion formula discrepancy"):
+    // TDA's formula (see docs/FORMATS.md, "Conversion formula"):
     //   value = raw * mul / (scale * 10^dec_pts) + offset
     // NOT ldparser's `(raw / scale * 10^-dec + shift) * mul` — the two
     // diverge whenever shift/offset != 0.

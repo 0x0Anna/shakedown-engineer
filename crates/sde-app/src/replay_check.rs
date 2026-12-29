@@ -2,7 +2,7 @@
 //! the stage-time-penalty discontinuities detected independently in the
 //! paired telemetry log (`sde-core`'s `Session::time_penalties`).
 //!
-//! Per `PROJECT_PLAN.md`'s open validation tasks: these two lists come from
+//! These two lists come from
 //! entirely different sources (a text `.ini` sidecar vs. a discontinuity
 //! detector run over the `.ld`'s scored-time channel) that *should* describe
 //! the same recovery events for a matching pair of files. Agreement is
@@ -12,8 +12,8 @@
 //!
 //! Deliberately lives in `sde-app`, not `sde-core` or `sde-rbr`: it needs
 //! both a `Session` and a `ReplayInfo` together, and `sde-core` deliberately
-//! doesn't depend on `sde-rbr` (see PROJECT_PLAN.md's "how does replay
-//! metadata reach the app" note) — this module, plus whatever UI eventually
+//! doesn't depend on `sde-rbr` (see PROJECT_PLAN.md's modularity
+//! rules) — this module, plus whatever UI eventually
 //! surfaces it, is that pairing's home.
 
 use sde_core::Session;
@@ -64,8 +64,7 @@ pub struct RecoveryCrossCheck {
     pub replay_count: usize,
     pub telemetry_count: usize,
     /// `true` iff both sources report the same number of recovery events.
-    /// The cheapest and most load-bearing check here — see
-    /// `PROJECT_PLAN.md`.
+    /// The cheapest and most load-bearing check here.
     pub counts_match: bool,
     pub matches: Vec<RecoveryMatch>,
 }
@@ -93,10 +92,15 @@ impl RecoveryCrossCheck {
 /// thing this function is meant to validate, not assume.
 #[must_use]
 pub fn cross_check_recoveries(session: &Session, replay: &ReplayInfo) -> RecoveryCrossCheck {
+    // A distance derived from speed is an odometer, not a stage position:
+    // it drifts, and re-counts road driven again after a recovery. Checking
+    // replay positions against it would report false mismatches, so it
+    // counts as "no distance channel" here.
     let distance_channel = session
         .key_channel_map
         .distance
         .as_ref()
+        .filter(|_| !session.distance_is_derived())
         .and_then(|name| session.channels.get(name));
 
     let pair_count = session
@@ -171,6 +175,31 @@ mod tests {
             recovery_section_present: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_distance_derived_from_speed_is_not_checked_against_stage_positions() {
+        let session = session_with(
+            vec![TimePenalty {
+                timecode_ms: 1000.0,
+                penalty_ms: 35001.0,
+            }],
+            Channel {
+                name: sde_core::DERIVED_DISTANCE_CHANNEL.to_string(),
+                ..distance_channel()
+            },
+        );
+        // Far outside the tolerance of the derived channel's 100 m.
+        let replay = replay_with(vec![RecoverySpot {
+            kind: Some("C4H".to_string()),
+            position_m: Some(900.0),
+            penalty_secs: Some(35.0),
+        }]);
+
+        let result = cross_check_recoveries(&session, &replay);
+
+        assert_eq!(result.matches[0].telemetry_position_m, None);
+        assert!(result.looks_consistent());
     }
 
     #[test]

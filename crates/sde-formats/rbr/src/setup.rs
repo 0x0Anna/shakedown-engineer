@@ -2,9 +2,8 @@
 //!
 //! These are Lisp-style s-expressions written by RBR itself into
 //! `SavedGames\<CarPhysicsFolder>\`, and embedded verbatim inside `.rpl`
-//! replays. This parser reads the standalone file (see PROJECT_PLAN.md's
-//! "Decide where the `.lsp` setup parser lives" entry for why the embedded
-//! copy is deliberately not the first target).
+//! replays. This parser reads the standalone file: no
+//! general rule is known for locating the embedded copy.
 //!
 //! Shape, from the two real captures in `.sample-data/`:
 //!
@@ -433,7 +432,7 @@ mod tests {
             let setup = parse_lsp(&path).expect("sample setup should read");
             assert_eq!(setup.title.as_deref(), Some("CarSetup"));
             // 16 sections / 274 entries — the counts confirmed against
-            // both captures (PROJECT_PLAN.md's "274 key/value pairs").
+            // both captures (see `docs/FORMATS.md`).
             assert_eq!(setup.sections.len(), 16);
             assert_eq!(setup.entry_count(), 274);
             // Tyre pressures are in Pa and differ between the two runs

@@ -102,6 +102,10 @@ struct AppState {
     /// A second setup picked via "Compare...", diffed against `setup`.
     /// `None` means the panel shows the single sheet instead.
     setup_compare: Option<sde_setup::Setup>,
+    /// Every setup in the AC Rally save that was opened last, for the
+    /// panel's picker. One `.sav` holds all of the player's setups, and
+    /// nothing in it says which one a run used, so the user picks.
+    saved_setups: Vec<sde_setup::Setup>,
     all_channel_names: Vec<String>,
     filter_text: String,
     /// Whether the channel sidebar list includes channels
@@ -256,6 +260,19 @@ fn main() -> Result<(), slint::PlatformError> {
     // guidance rather than a blank column before any file is loaded.
     refresh_setup_panel(&window, &state);
 
+    // `sde-app <file>`: how acr_launcher's "Open in Shakedown Engineer"
+    // hands a recording over, and what a file association would use.
+    // `args_os`, since a path need not be valid Unicode.
+    if let Some(path) = std::env::args_os().nth(1) {
+        let path = Path::new(&path);
+        if setup_view::is_acr_save(path) {
+            open_setup_file(&window, &state, path);
+        } else {
+            load_file(&window, &state, path);
+            refresh_replay_status(&window, &state);
+        }
+    }
+
     {
         let window_weak = window.as_weak();
         let state = state.clone();
@@ -409,20 +426,35 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(window) = window_weak.upgrade() else {
                     return;
                 };
-                let Some(setup) = pick_setup(&state, "Open a car setup (.lsp)") else {
-                    return;
-                };
-                {
-                    let mut state_mut = state.borrow_mut();
-                    state_mut.setup = Some(setup);
-                    // A newly picked *primary* setup invalidates any active
-                    // comparison — the pair the user set up was between two
-                    // specific sheets, and silently re-pointing one half of it
-                    // would show a diff they never asked for.
-                    state_mut.setup_compare = None;
+                if let Some(path) = pick_setup_path(&state, "Open a car setup", true) {
+                    open_setup_file(&window, &state, &path);
                 }
-                refresh_setup_panel(&window, &state);
             });
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_saved_setup_selected(move |index| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            {
+                let mut state = state.borrow_mut();
+                let picked = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| state.saved_setups.get(i).cloned());
+                let Some(setup) = picked else { return };
+                // While comparing, the picker chooses the right-hand sheet,
+                // so two setups from one save can be compared.
+                if state.setup_compare.is_some() {
+                    state.setup_compare = Some(setup);
+                } else {
+                    state.setup = Some(setup);
+                }
+            }
+            refresh_setup_panel(&window, &state);
         });
     }
 
@@ -439,9 +471,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(window) = window_weak.upgrade() else {
                     return;
                 };
-                let Some(setup) = pick_setup(&state, "Compare against a car setup (.lsp)") else {
-                    return;
+                // With a save open, compare inside it: start against the
+                // current sheet and let the picker choose the other one.
+                let from_save = {
+                    let state = state.borrow();
+                    let current = state.setup.as_ref();
+                    current.filter(|s| state.saved_setups.contains(s)).cloned()
                 };
+                let setup = from_save.or_else(|| {
+                    let path =
+                        pick_setup_path(&state, "Compare against a car setup (.lsp)", false)?;
+                    sde_setup::rbr::load_lsp(&path).ok()
+                });
+                let Some(setup) = setup else { return };
                 state.borrow_mut().setup_compare = Some(setup);
                 refresh_setup_panel(&window, &state);
             });
@@ -560,8 +602,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // `graph::drag_drop_target` and all the list surgery in
     // `graph::reorder_docks`/`graph::merge_docks`, all pure and unit
     // tested. The same drag geometry feeds both actions, which is what
-    // lets a modifier pick between them (see the interaction notes under
-    // milestone 5 in PROJECT_PLAN.md).
+    // lets a modifier pick between them.
     {
         let window_weak = window.as_weak();
         let state = state.clone();
@@ -1408,6 +1449,14 @@ fn refresh_axis_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_axis_mode_label(
         match state.axis_mode {
             graph::AxisMode::Time => "Time",
+            graph::AxisMode::Distance
+                if state
+                    .session
+                    .as_ref()
+                    .is_some_and(sde_core::Session::distance_is_derived) =>
+            {
+                "Distance (from speed)"
+            }
             graph::AxisMode::Distance => "Distance",
         }
         .into(),
@@ -1435,9 +1484,9 @@ fn path_basename(value: &str) -> &str {
 /// These particular fields were picked because they're what decides
 /// whether two runs are actually comparable (setup, conditions, physics
 /// version) or just look like they are (same stage/car) — see
-/// `PROJECT_PLAN.md`'s "UI/UX direction" design note, principle 6 (curated
+/// `PROJECT_PLAN.md`'s UI principle 6 (curated
 /// metadata over a flat property dump) and principle 8 (setup-diff-aware
-/// comparison, not yet built, but this is the raw material for it).
+/// comparison).
 /// `ReplayInfo` has more fields than are shown here (map length, rally
 /// type/name, sky type, surface age, RSF version, ...) — left out for now
 /// as less immediately actionable than what's here; nothing stops adding
@@ -1504,14 +1553,21 @@ fn refresh_replay_status(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_replay_status_text(text.into());
 }
 
-/// Show a file picker for a `.lsp` setup and load it, defaulting to the
-/// install's `SavedGames\` folder when a root is set. `None` if the user
-/// cancelled *or* the file didn't load — a bad pick leaves the panel
-/// showing whatever it already had rather than blanking it.
-fn pick_setup(state: &Rc<RefCell<AppState>>, title: &str) -> Option<sde_setup::Setup> {
-    let mut dialog = rfd::FileDialog::new()
-        .add_filter("RBR car setup", &["lsp"])
-        .set_title(title);
+/// Show a file picker for a setup, defaulting to the install's
+/// `SavedGames\` folder when a root is set. `None` if cancelled.
+fn pick_setup_path(
+    state: &Rc<RefCell<AppState>>,
+    title: &str,
+    allow_save: bool,
+) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if allow_save {
+        dialog = dialog.add_filter("Car setup", &["lsp", "sav"]);
+    }
+    dialog = dialog.add_filter("RBR car setup", &["lsp"]);
+    if allow_save {
+        dialog = dialog.add_filter("AC Rally saved setups", &["sav"]);
+    }
     if let Some(dir) = state
         .borrow()
         .install_paths
@@ -1520,14 +1576,36 @@ fn pick_setup(state: &Rc<RefCell<AppState>>, title: &str) -> Option<sde_setup::S
     {
         dialog = dialog.set_directory(dir);
     }
-    let path = dialog.pick_file()?;
-    sde_setup::rbr::load_lsp(&path).ok()
+    dialog.pick_file()
+}
+
+/// Open an RBR `.lsp`, or an AC Rally `.sav` with every setup in it, as the
+/// panel's primary setup, and show the panel. A file that doesn't load
+/// leaves the panel's sheet alone and says why in its subtitle.
+fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
+    window.set_setup_panel_visible(true);
+    match setup_view::load_setup_file(path) {
+        Ok((setup, saved)) => {
+            {
+                let mut state = state.borrow_mut();
+                state.setup = Some(setup);
+                state.saved_setups = saved;
+                // A newly picked *primary* setup invalidates any active
+                // comparison: the pair the user set up was between two
+                // specific sheets, and silently re-pointing one half of it
+                // would show a diff they never asked for.
+                state.setup_compare = None;
+            }
+            refresh_setup_panel(window, state);
+        }
+        Err(e) => window.set_setup_panel_subtitle(e.into()),
+    }
 }
 
 /// Push the setup panel's contents into the window: the whole sheet, or
 /// only what differs once a comparison setup is picked.
 ///
-/// Per PROJECT_PLAN.md's UI/UX design note, principle 8 — a performance
+/// Per PROJECT_PLAN.md's UI principle 8 — a performance
 /// comparison next to *what actually changed between the two setups* is
 /// the differentiated feature here, so the diff view is the one the panel
 /// switches to as soon as there's a second setup to show.
@@ -1570,6 +1648,17 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         ),
     };
 
+    // Which of the save's setups the picker stands on: the one it would
+    // change. -1 (nothing) once a sheet from elsewhere has taken over.
+    let shown = state.setup_compare.as_ref().or(state.setup.as_ref());
+    let index = shown
+        .and_then(|s| state.saved_setups.iter().position(|o| o == s))
+        .and_then(|i| i32::try_from(i).ok())
+        .unwrap_or(-1);
+    window.set_saved_setup_labels(to_model(setup_view::saved_setup_labels(
+        &state.saved_setups,
+    )));
+    window.set_saved_setup_index(index);
     window.set_setup_panel_title(title.into());
     window.set_setup_panel_subtitle(subtitle.into());
     window.set_setup_comparing(comparing);
@@ -1638,12 +1727,14 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
                 // exactly the same terms.
                 let setup = state_mut.setup.take();
                 let setup_compare = state_mut.setup_compare.take();
+                let saved_setups = std::mem::take(&mut state_mut.saved_setups);
                 *state_mut = AppState {
                     install_paths,
                     replay_info,
                     replay_auto_match_gap,
                     setup,
                     setup_compare,
+                    saved_setups,
                     ..AppState::default()
                 };
             }
