@@ -20,7 +20,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; no written file has been loaded in either game yet |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
-| Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with Muse Glimmer in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
+| Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
 | Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
 | Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
 | Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
@@ -50,9 +50,11 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
 
 ## Known gaps
 
-- Only one real AC Rally capture has been available, mostly one row per 5 s.
-  Damper, ABS, lockup and airtime analysis have run on synthetic signals only, and
-  all finding thresholds are starting values.
+- The analysis gives plausible values on two real AC Rally drives (333 Hz, Fabia RS
+  Rally2 and Delta S4, Sweden), dampers, ABS, lockup and airtime included. Nothing
+  has confirmed them independently, and all finding thresholds are starting values.
+- Local models sometimes recommend a change that works against the complaint. The app
+  checks that a change can be made, not that it helps.
 - Stage detection ends where the car stops, not at the finish line, so its times
   are not official stage times.
 - AC Rally recordings skip samples while the game is paused, but time keeps running.
@@ -62,8 +64,8 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
 - `sde-app` remembers the RBR install root and the panel layout: no saved worksheets.
 - Telemetry and replays are matched by file time, or picked by hand.
 - No `.ld` from MoTeC hardware has been tested; every file so far has `shift == 0`.
-- RSF captures cover one car on tarmac. The fixed-point channel list needs checking
-  on gravel or snow and with another car.
+- RSF recordings of four cars load and give plausible reports. The fixed-point channel
+  list still needs checking on gravel.
 
 ## Architecture
 
