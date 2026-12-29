@@ -29,7 +29,25 @@ pub struct SetupRow {
     pub detail: String,
 }
 
+/// Longest label and value, in characters, that fit on one line of the panel.
+const ONE_LINE_CHARS: usize = 50;
+/// Room taken by a diff row's percentage.
+const DETAIL_CHARS: usize = 10;
+
 impl SetupRow {
+    /// Whether the value needs a line of its own, so that neither it nor the
+    /// label (which names the wheel) is cut short.
+    #[must_use]
+    pub fn is_two_line(&self) -> bool {
+        let detail = if self.detail.is_empty() {
+            0
+        } else {
+            DETAIL_CHARS
+        };
+        !self.is_group
+            && self.label.chars().count() + self.value.chars().count() + detail > ONE_LINE_CHARS
+    }
+
     fn group(label: impl Into<String>) -> Self {
         Self {
             is_group: true,
@@ -166,6 +184,37 @@ pub fn load_setup_file(path: &Path) -> Result<(Setup, Vec<Setup>), String> {
     Ok((first, saved))
 }
 
+/// A note for the panel when an AC Rally setup and the loaded run name
+/// different cars. `vehicle` is the recording's (`"Skoda Fabia RS Rally2"`),
+/// the setup has the game's id (`"SkodaFabiaRSRally2"`), so only letters and
+/// digits are compared, and either may be the longer one (`"Peugeot 206 WRC"`
+/// and `"Peugeot206"`).
+#[must_use]
+pub fn car_mismatch(setup: &Setup, vehicle: &str) -> Option<String> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let car = setup.car.as_deref()?;
+    let (setup_car, run_car) = (plain(car), plain(vehicle));
+    // "AC Rally" is what older exports wrote instead of the car.
+    if setup.source != sde_setup::acr::SOURCE
+        || setup_car.is_empty()
+        || run_car.is_empty()
+        || run_car == "acrally"
+        || setup_car.contains(&run_car)
+        || run_car.contains(&setup_car)
+    {
+        return None;
+    }
+    Some(format!(
+        "This setup is for {car}, but the run was driven in {}.",
+        vehicle.trim()
+    ))
+}
+
 /// Picker labels, aligned with `setups`: `"SkodaFabiaRSRally2: Gravel Short"`.
 #[must_use]
 pub fn saved_setup_labels(setups: &[Setup]) -> Vec<String> {
@@ -248,6 +297,39 @@ mod tests {
         assert_eq!(saved_setup_labels(&saved), ["Fabia: Short", "Fabia: Long"]);
         assert_eq!(sde_setup::diff(&saved[0], &saved[1]).change_count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setup_for_another_car_is_pointed_out() {
+        let setup = |car: &str| Setup {
+            name: "Gravel".into(),
+            source: sde_setup::acr::SOURCE.into(),
+            car: Some(car.into()),
+            groups: vec![],
+        };
+        assert!(car_mismatch(&setup("SkodaFabiaRSRally2"), "Skoda Fabia RS Rally2").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "Peugeot 206 WRC").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "AC Rally").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "").is_none());
+        let note = car_mismatch(&setup("Hyundaii20NRally2"), "Skoda Fabia RS Rally2").unwrap();
+        assert!(note.contains("Hyundaii20NRally2") && note.contains("Skoda Fabia RS Rally2"));
+    }
+
+    #[test]
+    fn long_part_names_get_their_own_line() {
+        let row = |label: &str, value: &str| SetupRow {
+            is_group: false,
+            label: label.into(),
+            value: value.into(),
+            detail: String::new(),
+        };
+        assert!(row(
+            "Front Left Disc",
+            "Brembo_09.A003.71_300x32_Baffled_5x130_BremboDisc00"
+        )
+        .is_two_line());
+        assert!(!row("Front Right Pad Compound", "Type00_Soft").is_two_line());
+        assert!(!SetupRow::group("G".repeat(80)).is_two_line());
     }
 
     #[test]

@@ -10,7 +10,8 @@ pub enum IbtError {
         source: std::io::Error,
     },
 
-    #[error("failed to parse binary structure: {0}")]
+    // Without the source's text: binrw formats it as a coloured backtrace.
+    #[error("not a readable iRacing IBT file: it is damaged or incomplete")]
     Binrw(#[from] binrw::Error),
 
     #[error("file declares {num_buf} sample buffers; only single-buffer .ibt files are supported")]

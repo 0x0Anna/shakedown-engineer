@@ -250,6 +250,8 @@ fn apply_install_root(window: &AppWindow, state: &Rc<RefCell<AppState>>, root: s
 
     state.borrow_mut().install_paths = Some(install_paths);
     window.set_install_status_text(status.into());
+    // Also after picking a root while another sim's file is open.
+    window.set_install_status_visible(true);
 }
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -777,8 +779,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 None => {
                     drop(state_mut);
+                    let old_acr_export = state.borrow().session.as_ref().is_some_and(|s| {
+                        s.channels.contains_key("g_force_x")
+                            && !s.channels.contains_key("g_force_z")
+                    });
                     window.set_gg_circle_status_text(
-                        "No lateral/longitudinal g-force channels found for a g-g circle.".into(),
+                        if old_acr_export {
+                            "This export has no longitudinal g-force (g_force_z). \
+                             Export the recording again with the current acr_telemetry."
+                        } else {
+                            "No lateral/longitudinal g-force channels found for a g-g circle."
+                        }
+                        .into(),
                     );
                 }
             }
@@ -1691,9 +1703,21 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_setup_panel_title(title.into());
     window.set_setup_panel_subtitle(subtitle.into());
     window.set_setup_comparing(comparing);
+    let mismatch = state
+        .setup
+        .as_ref()
+        .zip(
+            state
+                .session
+                .as_ref()
+                .and_then(|s| s.metadata.get("Vehicle")),
+        )
+        .and_then(|(setup, vehicle)| setup_view::car_mismatch(setup, vehicle));
+    window.set_setup_warning(mismatch.unwrap_or_default().into());
     window.set_setup_rows(slint::ModelRc::new(slint::VecModel::from(
         rows.into_iter()
             .map(|row| SetupRowData {
+                is_two_line: row.is_two_line(),
                 is_group: row.is_group,
                 label: row.label.into(),
                 value: row.value.into(),
@@ -1790,6 +1814,14 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
             return;
         }
     };
+
+    // The RBR install only matters for RBR runs. iRacing and AC Rally files
+    // are recognised by their format or channels.
+    let other_sim = matches!(ext.as_deref(), Some("ibt" | "csv"))
+        || ["g_force_x", "car_pos_x"]
+            .iter()
+            .any(|name| session.channels.contains_key(*name));
+    window.set_install_status_visible(!other_sim);
 
     let all_channel_names = graph::channel_names(&session);
     let lap_labels = graph::lap_labels(&session);

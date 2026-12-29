@@ -75,6 +75,13 @@ fn report(paths: [&String; 2], sectors: usize) -> Result<(), String> {
 
     let split = compare_sectors(&runs, &Sectors::Equal(sectors)).map_err(|e| e.to_string())?;
     println!("Compared over the shared {:.0} m", split.overlap_m);
+    if runs[0].basis().derived != runs[1].basis().derived {
+        println!(
+            "Note: one distance is recorded and the other derived from speed. They drift apart, \
+             so deltas are unreliable, most of all where the car is slow. For AC Rally, export \
+             both recordings with the current acr_telemetry."
+        );
+    }
     println!("Times in seconds. Delta is other minus reference: positive means the other run is slower.\n");
     println!("Sector        from m    to m   reference       other     delta");
     for (i, edges) in split.boundaries_m.windows(2).enumerate() {

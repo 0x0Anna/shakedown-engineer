@@ -10,7 +10,8 @@ pub enum LdError {
         source: std::io::Error,
     },
 
-    #[error("failed to parse binary structure: {0}")]
+    // Without the source's text: binrw formats it as a coloured backtrace.
+    #[error("not a readable MoTeC LD file: it is damaged or incomplete")]
     Binrw(#[from] binrw::Error),
 
     #[error("not a MoTeC LD file (bad magic marker: expected 0x40, got {0:#x})")]

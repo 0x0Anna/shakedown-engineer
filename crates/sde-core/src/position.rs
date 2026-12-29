@@ -2,7 +2,7 @@
 //!
 //! AC Rally is Y-up: X and Z span the ground plane and Y is height, all in
 //! metres. The CSV has no car position, so it is taken as the mean of the four
-//! tyre contact points.
+//! tyre contact points. The `.ld` export has it as `car_pos_*`, on the same axes.
 //!
 //! RBR (NGP) logs the car's own position with Z up, and is turned to match.
 
@@ -36,15 +36,42 @@ pub fn is_plausible_move(distance_m: f64, dt_ms: f64, speed_mps: Option<f64>) ->
 }
 
 impl Session {
-    /// World position: AC Rally's from the tyre contact points, or RBR's
-    /// `position.*`. `None` if the session has neither.
+    /// World position: AC Rally's from the tyre contact points or `car_pos_*`,
+    /// or RBR's `position.*`. `None` if the session has none of them.
     ///
     /// A wheel reading exactly (0, 0, 0) or a non-finite value has no contact
     /// data and is left out of the mean; samples with no valid wheel are
     /// skipped.
     #[must_use]
     pub fn world_track(&self) -> Option<WorldTrack> {
-        self.contact_point_track().or_else(|| self.ngp_track())
+        self.contact_point_track()
+            .or_else(|| self.car_position_track())
+            .or_else(|| self.ngp_track())
+    }
+
+    /// `car_pos_*` of `acr_telemetry`'s `.ld` export. Samples at exactly
+    /// (0, 0, 0) have no position and are skipped.
+    fn car_position_track(&self) -> Option<WorldTrack> {
+        let get = |axis: &str| self.channels.get(&format!("car_pos_{axis}"));
+        let (cx, cy, cz) = (get("x")?, get("y")?, get("z")?);
+        if !cx.varies() && !cz.varies() {
+            return None;
+        }
+        let mut out = WorldTrack::default();
+        for (t, x) in cx.clean_samples() {
+            let (Some(y), Some(z)) = (cy.value_at(t), cz.value_at(t)) else {
+                continue;
+            };
+            let valid = y.is_finite() && z.is_finite() && [x, y, z].iter().any(|v| *v != 0.0);
+            if !valid || out.timecodes.last().is_some_and(|&prev| t <= prev) {
+                continue;
+            }
+            out.timecodes.push(t);
+            out.x.push(x);
+            out.y.push(y);
+            out.z.push(z);
+        }
+        (!out.timecodes.is_empty()).then_some(out)
     }
 
     /// NGP's position in metres. Its axes are right-handed with Z up; naming
@@ -146,6 +173,22 @@ mod tests {
         assert_eq!(track.timecodes, vec![0.0, 10.0]);
         assert_eq!(track.x, vec![2.0, 1.0]);
         assert!(session(vec![]).world_track().is_none());
+    }
+
+    #[test]
+    fn ld_car_position_is_used_and_empty_samples_are_skipped() {
+        let t = [0.0, 10.0, 20.0];
+        let track = session(vec![
+            channel("car_pos_x", "m", &t, &[0.0, 5.0, 6.0]),
+            channel("car_pos_y", "m", &t, &[0.0, 200.0, 201.0]),
+            channel("car_pos_z", "m", &t, &[0.0, -8.0, -9.0]),
+        ])
+        .world_track()
+        .unwrap();
+        assert_eq!(track.timecodes, vec![10.0, 20.0]);
+        assert_eq!(track.x, vec![5.0, 6.0]);
+        assert_eq!(track.y, vec![200.0, 201.0]);
+        assert_eq!(track.z, vec![-8.0, -9.0]);
     }
 
     #[test]

@@ -110,6 +110,8 @@ export struct DockData {
 // `setup_view::SetupRow`.
 export struct SetupRowData {
     is-group: bool,
+    // The value goes below the label because both don't fit on one line.
+    is-two-line: bool,
     label: string,
     value: string,
     // Percentage change on a diff row; empty otherwise.
@@ -234,7 +236,9 @@ component DockPanel {
                     width: 100%;
                     height: 100%;
                     vertical-alignment: center;
-                    text: root.dock.channel-name + " (" + root.dock.channel-units + ")";
+                    text: root.dock.channel-units == ""
+                        ? root.dock.channel-name
+                        : root.dock.channel-name + " (" + root.dock.channel-units + ")";
                     font-size: 13px;
                     color: root.dragging ? #4ea1ff : gray;
                     overflow: elide;
@@ -267,13 +271,13 @@ component DockPanel {
             Text {
                 // Kept out of `DockData` so dragging the cursor only has
                 // to update this one small string, not rebuild every
-                // dock's path commands. Fixed width (rather than sizing
-                // to content) so the row doesn't reflow every time the
-                // value's digit count changes as the cursor moves.
+                // dock's path commands. The minimum width covers usual values,
+                // so the row doesn't reflow with every digit, and leaves
+                // room for the name in a narrow dock.
                 text: root.cursor-visible ? root.cursor-value : root.dock.latest-value-text;
                 font-size: 13px;
                 color: gray;
-                min-width: 160px;
+                min-width: 72px;
                 horizontal-alignment: right;
                 overflow: elide;
             }
@@ -556,7 +560,7 @@ export component AppWindow inherits Window {
 
     // -- state provided by Rust --
     in property <string> window-title: "sde-app — No file loaded";
-    in property <string> status-text: "Open a .ld, .ibt, or .tsv telemetry log to begin.";
+    in property <string> status-text: "Open a .ld, .ibt, .tsv or .csv telemetry log to begin. AC Rally setups (.sav) and RBR setups (.lsp) open from the Setup panel.";
     // Feedback for the "Add g-g circle dock" button specifically — kept
     // separate from `status-text` (which is only ever shown once the
     // worksheet is fully empty, `docks.length == 0`) so a resolution
@@ -590,11 +594,13 @@ export component AppWindow inherits Window {
     in-out property <int> layout-mode: 0; // 0 = stacked, 1 = side-by-side, 2 = grid; pure UI state
     in property <string> axis-mode-label: "Time"; // "Time" or "Distance"
     in property <bool> axis-distance-available: false; // whether the loaded session has a distance channel
+    in property <bool> install-status-visible: true; // false while another sim's file is open
     in property <string> install-status-text: ""; // RBR install root validation summary; "" until one is set
     in property <string> replay-status-text: ""; // loaded .rpl/.ini metadata + recovery cross-check summary
     in property <[SetupRowData]> setup-rows: []; // the setup sheet, or only what differs while comparing
     in property <string> setup-panel-title: ""; // e.g. "Tarmac Bumpy" or "Tarmac Bumpy -> my tarmac test"
     in property <string> setup-panel-subtitle: ""; // e.g. "274 values" / "73 values differ"
+    in property <string> setup-warning: ""; // e.g. the setup is for another car than the run's
     in property <bool> setup-comparing: false; // whether `setup-rows` is a diff rather than one sheet
     in-out property <bool> setup-panel-visible: false; // pure UI state: whether the panel is shown at all
     // Stage map and car view, all prepared in Rust (src/car_panel.rs).
@@ -686,11 +692,14 @@ export component AppWindow inherits Window {
                 clicked => { root.setup-panel-visible = !root.setup-panel-visible; }
             }
             Text {
+                // Gives way first when the window gets narrow.
                 text: root.window-title;
                 vertical-alignment: center;
                 font-weight: 600;
+                overflow: elide;
+                min-width: 60px;
+                horizontal-stretch: 1;
             }
-            Rectangle { horizontal-stretch: 1; }
             Text {
                 // A single-lap session is a continuous stage/hillclimb
                 // run, not a lap-timed circuit (see `graph::lap_labels`'s
@@ -737,7 +746,7 @@ export component AppWindow inherits Window {
             // laps, which would otherwise overflow off the edge of the
             // window with no way to reach the later ones.
             ScrollView {
-                width: 200px;
+                width: clamp(root.compare-lap-labels.length * 24px, 24px, 200px);
                 height: 30px;
                 vertical-scrollbar-policy: always-off;
                 HorizontalLayout {
@@ -764,9 +773,9 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.install-status-text != "" || root.replay-status-text != "": VerticalLayout {
+        if (root.install-status-visible && root.install-status-text != "") || root.replay-status-text != "": VerticalLayout {
             spacing: 2px;
-            if root.install-status-text != "": Text {
+            if root.install-status-visible && root.install-status-text != "": Text {
                 text: root.install-status-text;
                 font-size: 12px;
                 color: gray;
@@ -868,7 +877,7 @@ export component AppWindow inherits Window {
             // looking toggle communicates *why* nothing changed rather
             // than leaving it looking broken.
             Rectangle {
-                width: 90px;
+                width: 140px;
                 height: 24px;
                 background: !root.axis-distance-available
                     ? #2a2f3a
@@ -1108,6 +1117,7 @@ export component AppWindow inherits Window {
                     text: root.status-text;
                     font-size: 13px;
                     color: gray;
+                    wrap: word-wrap;
                 }
 
                 if root.docks.length > 0 && root.layout-mode == 0: ListView {
@@ -1135,28 +1145,35 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                if root.docks.length > 0 && root.layout-mode == 1: HorizontalLayout {
+                // Docks share the width down to 220px each and scroll beyond
+                // that, instead of widening the window.
+                if root.docks.length > 0 && root.layout-mode == 1: ScrollView {
                     vertical-stretch: 1;
-                    spacing: 8px;
-                    for dock[i] in root.docks: Rectangle {
-                        horizontal-stretch: 1;
-                        DockPanel {
-                            width: 100%;
-                            height: 100%;
-                            dock: dock;
-                            cursor-visible: root.cursor-visible;
-                            cursor-fraction: root.cursor-fraction;
-                            cursor-value: i < root.cursor-values.length ? root.cursor-values[i] : "";
-                            dragging: root.dock-drag-source == i;
-                            drop-highlight: root.dock-drag-target == i;
-                            drop-merges: root.dock-drag-merges;
-                            removed => { root.dock-removed(i); }
-                            channel-removed(name) => { root.channel-removed-from-dock(i, name); }
-                            cursor-moved(f) => { root.cursor-moved(f); }
-                            zoom-scrolled(dx, dy, f) => { root.zoom-scrolled(dx, dy, f); }
-                            drag-started => { root.dock-drag-started(i); }
-                            drag-moved(dx, dy, w, h, ctrl) => { root.dock-drag-moved(i, dx, dy, w, h, ctrl); }
-                            drag-ended => { root.dock-drag-ended(); }
+                    viewport-width: max(self.visible-width, root.docks.length * 228px);
+                    viewport-height: self.visible-height;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for dock[i] in root.docks: Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            DockPanel {
+                                width: 100%;
+                                height: 100%;
+                                dock: dock;
+                                cursor-visible: root.cursor-visible;
+                                cursor-fraction: root.cursor-fraction;
+                                cursor-value: i < root.cursor-values.length ? root.cursor-values[i] : "";
+                                dragging: root.dock-drag-source == i;
+                                drop-highlight: root.dock-drag-target == i;
+                                drop-merges: root.dock-drag-merges;
+                                removed => { root.dock-removed(i); }
+                                channel-removed(name) => { root.channel-removed-from-dock(i, name); }
+                                cursor-moved(f) => { root.cursor-moved(f); }
+                                zoom-scrolled(dx, dy, f) => { root.zoom-scrolled(dx, dy, f); }
+                                drag-started => { root.dock-drag-started(i); }
+                                drag-moved(dx, dy, w, h, ctrl) => { root.dock-drag-moved(i, dx, dy, w, h, ctrl); }
+                                drag-ended => { root.dock-drag-ended(); }
+                            }
                         }
                     }
                 }
@@ -1172,6 +1189,7 @@ export component AppWindow inherits Window {
                         x: dock.grid-col * (parent.width / 2);
                         y: dock.grid-row * 200px;
                         width: parent.width / 2 - 8px;
+                        min-width: 0px;
                         height: 192px;
                         DockPanel {
                             width: 100%;
@@ -1422,6 +1440,13 @@ export component AppWindow inherits Window {
                         wrap: word-wrap;
                     }
 
+                    if root.setup-warning != "": Text {
+                        text: root.setup-warning;
+                        font-size: 11px;
+                        color: #e6a44a;
+                        wrap: word-wrap;
+                    }
+
                     HorizontalLayout {
                         spacing: 4px;
                         Button {
@@ -1447,11 +1472,25 @@ export component AppWindow inherits Window {
                     ListView {
                         vertical-stretch: 1;
                         for row in root.setup-rows: Rectangle {
-                            height: row.is-group ? 24px : 20px;
+                            height: row.is-group ? 24px : row.is-two-line ? 34px : 20px;
                             background: row.is-group ? #2a3040 : transparent;
+                            if row.is-two-line: Text {
+                                x: 4px;
+                                y: 17px;
+                                width: parent.width - 12px;
+                                height: 15px;
+                                text: row.value;
+                                font-size: 11px;
+                                color: root.setup-comparing ? #ffb060 : gray;
+                                horizontal-alignment: right;
+                                overflow: elide;
+                            }
                             HorizontalLayout {
+                                y: 0px;
+                                height: row.is-two-line ? 18px : parent.height;
                                 padding-left: 4px;
-                                padding-right: 4px;
+                                // Clear of the scrollbar.
+                                padding-right: 8px;
                                 spacing: 6px;
                                 Text {
                                     text: row.label;
@@ -1462,7 +1501,7 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     overflow: elide;
                                 }
-                                if !row.is-group: Text {
+                                if !row.is-group && !row.is-two-line: Text {
                                     text: row.value;
                                     font-size: 11px;
                                     color: root.setup-comparing ? #ffb060 : gray;
