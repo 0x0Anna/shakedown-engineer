@@ -3,6 +3,8 @@
 //! shown and why.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -12,8 +14,8 @@ use sde_acr::baked::StageMesh;
 use sde_acr::import::{self, Which};
 use sde_acr::install::{GameInstall, Retoc};
 use sde_gis::{
-    acr_ground, driven_stage, Corridor, DrivenStage, GroundBuilder, GroundMesh, StageProbe,
-    TrackPath,
+    acr_ground, driven_stage, Corridor, DrivenStage, GroundBuilder, GroundMesh, RoadSurface,
+    StageProbe, TrackPath,
 };
 use sde_rbr::RbrError;
 use slint::ComponentHandle;
@@ -25,12 +27,19 @@ use super::{car_panel, AppState, AppWindow};
 const REACH_M: f64 = 45.0;
 /// For the whole import: modded stages are some 100 MB each.
 const IMPORT_LIMIT: Duration = Duration::from_secs(10 * 60);
-const ONLY_ROAD: &str = "so only the road as driven is shown.";
+const ONLY_ROAD: &str = "so only the path driven is shown.";
+
+/// The ground along the route.
+pub struct Ground3d {
+    pub mesh: GroundMesh,
+    /// Which of it is road, if that can be told.
+    pub road: Option<RoadSurface>,
+}
 
 /// What a search came back with.
 #[derive(Default)]
 struct Found {
-    ground: Option<GroundMesh>,
+    ground: Option<Ground3d>,
     text: String,
     /// The game's stages have not been read yet, and can be.
     can_import: bool,
@@ -42,14 +51,14 @@ type Inbox = Arc<Mutex<Option<Found>>>;
 #[derive(Default)]
 pub struct StageGround {
     recording: Option<PathBuf>,
-    ground: Option<GroundMesh>,
+    ground: Option<Ground3d>,
     /// Where the running search leaves its answer. A search for an earlier
     /// recording has another one, which nobody reads any more.
     inbox: Option<Inbox>,
 }
 
 impl StageGround {
-    pub fn mesh(&self) -> Option<&GroundMesh> {
+    pub fn found(&self) -> Option<&Ground3d> {
         self.ground.as_ref()
     }
 }
@@ -180,15 +189,27 @@ fn found(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 impl Found {
-    fn ground(ground: GroundMesh, text: String) -> Self {
-        if ground.triangle_count() == 0 {
+    /// `materials` has the surface of each part of the ground.
+    fn ground<M: Eq + Hash>(
+        mesh: GroundMesh,
+        path: &TrackPath,
+        materials: &[M],
+        stage: &str,
+    ) -> Self {
+        if mesh.triangle_count() == 0 {
             return Self::none(format!(
                 "The stage has no ground along this route, {ONLY_ROAD}"
             ));
         }
+        let road = RoadSurface::find(&mesh, path, materials);
+        let text = if road.is_some() {
+            format!("Magenta is the path driven, grey the road, green the ground of {stage}.")
+        } else {
+            format!("Magenta is the path driven, green the ground of {stage}.")
+        };
         Self {
-            ground: Some(ground),
-            text,
+            ground: Some(Ground3d { mesh, road }),
+            text: format!("{text} To scale."),
             can_import: false,
         }
     }
@@ -205,18 +226,18 @@ impl Search {
     fn run(self, path: &TrackPath) -> Found {
         let near = Corridor::along(path, REACH_M);
         match self {
-            Self::Rbr { maps_dir, stage } => rbr(&maps_dir, stage, near),
+            Self::Rbr { maps_dir, stage } => rbr(&maps_dir, stage, path, near),
             Self::Acr {
                 probe,
                 cache,
                 import,
-            } => acr(&probe, &cache, import, near)
+            } => acr(&probe, &cache, import, path, near)
                 .unwrap_or_else(|why| Found::none(format!("{why}, {ONLY_ROAD}"))),
         }
     }
 }
 
-fn rbr(maps_dir: &Path, stage: u32, near: Corridor) -> Found {
+fn rbr(maps_dir: &Path, stage: u32, path: &TrackPath, near: Corridor) -> Found {
     // Which weather was driven is not in the recording. The ground is the
     // same in all of them.
     let Some(files) = sde_rbr::find_stage_files(maps_dir, stage, None) else {
@@ -226,12 +247,16 @@ fn rbr(maps_dir: &Path, stage: u32, near: Corridor) -> Found {
     };
     match sde_rbr::read_ground_mesh(&files.ground_mesh) {
         Ok(mesh) => {
+            let mut by_material: BTreeMap<[u8; 2], Vec<[u32; 3]>> = BTreeMap::new();
+            for (material, triangle) in mesh.materials.iter().zip(&mesh.triangles) {
+                by_material.entry(*material).or_default().push(*triangle);
+            }
             let mut builder = GroundBuilder::near(near);
-            builder.add_part(&mesh.vertices, &mesh.triangles);
-            Found::ground(
-                builder.build(),
-                format!("Green is the ground of stage {stage}, grey the road as driven. To scale."),
-            )
+            for triangles in by_material.values() {
+                builder.add_part(&mesh.vertices, triangles);
+            }
+            let materials: Vec<[u8; 2]> = by_material.into_keys().collect();
+            Found::ground(builder.build(), path, &materials, &format!("stage {stage}"))
         }
         Err(RbrError::ProtectedStage) => Found::none(format!(
             "The author of stage {stage} has protected its ground, {ONLY_ROAD}"
@@ -242,7 +267,13 @@ fn rbr(maps_dir: &Path, stage: u32, near: Corridor) -> Found {
     }
 }
 
-fn acr(probe: &StageProbe, cache: &Path, import: bool, near: Corridor) -> Result<Found, String> {
+fn acr(
+    probe: &StageProbe,
+    cache: &Path,
+    import: bool,
+    path: &TrackPath,
+    near: Corridor,
+) -> Result<Found, String> {
     let text = |e: &dyn std::fmt::Display| e.to_string();
     let game = GameInstall::find(None).map_err(|e| text(&e))?;
     let mut known = import::cached_stages(&game, cache).map_err(|e| text(&e))?;
@@ -285,11 +316,7 @@ fn acr(probe: &StageProbe, cache: &Path, import: bool, near: Corridor) -> Result
         }
     };
     let mesh = StageMesh::open(&stage.path).map_err(|e| text(&e))?;
-    Ok(Found::ground(
-        acr_ground(&mesh, Some(near)),
-        format!(
-            "Green is the ground of {}, grey the road as driven. To scale.",
-            stage.name
-        ),
-    ))
+    let materials: Vec<i32> = mesh.colliders().map(|c| c.material()).collect();
+    let ground = acr_ground(&mesh, Some(near));
+    Ok(Found::ground(ground, path, &materials, &stage.name))
 }

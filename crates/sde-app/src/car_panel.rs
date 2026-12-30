@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
 use sde_app::{graph, timeline};
-use sde_gis::{svg_path_commands, GroundMesh, PositionSource, TrackPath, Viewport};
+use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
 use sde_rbr::car_model;
 use sde_viz::draw::{self, Axle, Drawing, Part};
 use sde_viz::scope::{self, Force, ForceSource, Scope};
@@ -16,6 +16,7 @@ use sde_viz::{
 };
 
 use super::elevation::{self, Elevation};
+use super::stage_ground::Ground3d;
 use super::{
     current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
     CarDrawingData, MapMarkerData, ShapeData,
@@ -129,7 +130,7 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         panel.times.clear();
         // Another file may have been shown in between.
         panel.scope_ranges = None;
-        panel.show(window, zoom, state.stage_ground.mesh());
+        panel.show(window, zoom, state.stage_ground.found());
     }
 }
 
@@ -138,7 +139,7 @@ pub fn redraw(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
     let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
-        panel.show(window, state.zoom, state.stage_ground.mesh());
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
@@ -149,7 +150,7 @@ pub fn set_cursor(window: &AppWindow, state: &Rc<RefCell<AppState>>, times: Vec<
     let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.times = times;
-        panel.show(window, state.zoom, state.stage_ground.mesh());
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
@@ -163,7 +164,7 @@ pub fn zoom_map(window: &AppWindow, state: &Rc<RefCell<AppState>>, factor: f64) 
         } else {
             1.0
         };
-        panel.show(window, state.zoom, state.stage_ground.mesh());
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
@@ -240,7 +241,7 @@ impl CarPanel {
         &mut self,
         window: &AppWindow,
         timeline_zoom: Option<(f64, f64)>,
-        ground: Option<&GroundMesh>,
+        ground: Option<&Ground3d>,
     ) {
         let poses: Vec<Option<CarPose>> = (0..self.key.1.len())
             .map(|i| Some(self.replay.pose(i, (*self.times.get(i)?)?)))
@@ -256,18 +257,17 @@ impl CarPanel {
     }
 
     /// The first car there is, on its road.
-    fn show_scene(
-        &self,
-        window: &AppWindow,
-        poses: &[Option<CarPose>],
-        ground: Option<&GroundMesh>,
-    ) {
+    fn show_scene(&self, window: &AppWindow, poses: &[Option<CarPose>], ground: Option<&Ground3d>) {
         window.set_scene_available(self.elevation.is_some());
         let mut cars = poses.iter().enumerate();
         let car = cars.find_map(|(range, pose)| Some((range, pose.as_ref()?)));
         let drawing = car.and_then(|(range, pose)| {
             let road = self.elevation.as_ref().and_then(|e| e.road(range));
-            let around = Surroundings { ground, road };
+            let around = Surroundings {
+                ground: ground.map(|g| &g.mesh),
+                surface: ground.and_then(|g| g.road.as_ref()),
+                road,
+            };
             let geometry = self.replay.geometry();
             scene(pose, geometry, &self.outline, around, SCENE_SIZE)
         });
@@ -744,7 +744,9 @@ fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
     let shape = |s: draw::Shape| {
         let (fill, stroke) = match s.part {
             Part::Terrain => (none, rgb(58, 84, 74)),
-            Part::Road => (none, rgb(168, 174, 188)),
+            Part::Road => (rgb(52, 55, 64), none),
+            Part::RoadLines => (none, rgb(150, 156, 170)),
+            Part::Path => (none, rgb(255, 64, 220)),
             Part::Ground => (none, rgb(85, 90, 102)),
             Part::Wheel => (rgb(16, 18, 22), rgb(150, 156, 170)),
             Part::Body => (rgb(47, 66, 94), rgb(78, 161, 255)),

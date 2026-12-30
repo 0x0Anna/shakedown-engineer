@@ -115,14 +115,17 @@ Done:
 - The car's recorded roll and pitch, and the slope and bank of the ground under it. In AC Rally the
   ground is measured at the tyres. In RBR it is worked out from the suspension, times a factor fitted
   to each recording: front and rear wheels pass over the same ground, so the right factor gives both
-  the same slope there. On stage 434 slope is within 0.23 degrees of the mesh for 95% of each of four runs, and
-  bank within 0.62.
+  the same slope there. On stage 434 slope is within 0.23 degrees of the mesh for 95% of each of
+  four runs, and bank within 0.62.
 - Wheels off the road, in AC Rally only.
-- The road as driven, as a strip in the 3D view and an elevation profile, on every stage.
+- The path driven, as a strip in the 3D view and an elevation profile, on every stage.
 - The stage's own ground around the car. RBR's is read from the install. AC Rally's has to be
   taken out of the game's packed files once per game version (1.1 GB, in
   `%LOCALAPPDATA%\sde-app\acr-stages`), which needs `retoc` and the Oodle library. Neither is shipped
   or downloaded; the user puts both in `%LOCALAPPDATA%\Programs\retoc`.
+- The road in its own colour. No stage file says what is road, so `sde_gis::RoadSurface` takes the
+  surfaces that lie under the path but hardly beside it. Where none stands out, as on gravel through
+  gravel, all the ground looks the same.
 
 Left, none of it urgent:
 
@@ -244,7 +247,8 @@ the plane through the four tyre contact points in AC Rally. RBR records none, so
 the car's angles less those above. With the car on its roof the ground is not known.
 
 `scene` draws the car on its road in 3D, to scale, as plain lines and shapes. It works on heights
-on a 1 m grid, not on the triangles of the mesh, whose sizes vary too much to draw.
+on a 1 m grid, not on the triangles of the mesh, whose sizes vary too much to draw. The edges of the
+road are looked up between the points of the grid.
 
 Camber is used as recorded when a channel has data. No game provides that yet, so it
 is estimated as a change from standing still: travel on a typical strut suspension,

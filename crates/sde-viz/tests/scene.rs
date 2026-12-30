@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use sde_analysis::AnalysisConfig;
 use sde_core::{Channel, KeyChannelMap, Session};
-use sde_gis::{GroundBuilder, GroundMesh};
+use sde_gis::{GroundBuilder, GroundMesh, RoadSurface};
 use sde_viz::draw::{Drawing, Part};
 use sde_viz::{scene, CarPose, Outline, Replay, Road, Surroundings, STATION_SPACING_M};
 
@@ -86,6 +86,7 @@ impl Drive {
     fn scene(&self, pose: &CarPose, ground: Option<&GroundMesh>) -> Option<Drawing> {
         let around = Surroundings {
             ground,
+            surface: None,
             road: Some(&self.road),
         };
         scene(pose, self.replay.geometry(), &self.outline, around, SIZE)
@@ -139,7 +140,7 @@ fn everything_is_on_the_page_from_back_to_front() {
     let drawing = drive.scene(&drive.pose(), Some(&ground)).unwrap();
     assert_eq!([drawing.width, drawing.height], SIZE);
     let parts: Vec<Part> = drawing.shapes.iter().map(|s| s.part).collect();
-    assert_eq!(parts[..2], [Part::Terrain, Part::Road]);
+    assert_eq!(parts[..2], [Part::Terrain, Part::Path]);
     assert!(parts.contains(&Part::Body) && parts.contains(&Part::Glass));
     assert_eq!(parts.last(), Some(&Part::Wheel));
     for shape in &drawing.shapes {
@@ -157,7 +158,7 @@ fn the_wheels_stand_on_the_edges_of_the_road_on_any_slope() {
         let drive = Drive::new(east, north);
         let drawing = drive.scene(&drive.pose(), None).unwrap();
         // The far side is the right one, as the camera is on the left.
-        let road = lines(&drawing, Part::Road);
+        let road = lines(&drawing, Part::Path);
         let (left, right) = (&road[0], &road[1]);
         let off = |(x, y): (f64, f64), edge: &[(f64, f64)]| {
             let gap = |w: &[(f64, f64)]| {
@@ -253,6 +254,61 @@ fn on_its_roof_the_wheels_are_above_the_body() {
     assert!(wheels < body - 10.0, "{wheels} {body}");
     // The roof lies on the road, not under it.
     let lowest = heights(Part::Body).fold(0.0, f64::max);
-    let road = heights(Part::Road).fold(0.0, f64::max);
+    let road = heights(Part::Path).fold(0.0, f64::max);
     assert!(lowest < road);
+}
+
+#[test]
+fn the_road_is_filled_between_its_edges() {
+    let drive = Drive::new(0.0, 0.0);
+    let pose = drive.pose();
+    // Six metres and a bit of road, with a verge on both sides.
+    let mut builder = GroundBuilder::new();
+    for (from, to) in [(-200.0, -3.3), (-3.3, 3.3), (3.3, 200.0)] {
+        let corner = |x: f32, y: f32| [x, y, 100.0];
+        let corners = [
+            corner(-100.0, from),
+            corner(300.0, from),
+            corner(-100.0, to),
+            corner(300.0, to),
+        ];
+        builder.add_part(&corners, &[[0, 1, 2], [1, 3, 2]]);
+    }
+    let ground = builder.build();
+    let path = drive.replay.path(0).unwrap();
+    let surface = RoadSurface::find(&ground, path, &["grass", "tarmac", "grass"]).unwrap();
+    let draw = |surface| {
+        let around = Surroundings {
+            ground: Some(&ground),
+            surface,
+            road: Some(&drive.road),
+        };
+        scene(&pose, drive.replay.geometry(), &drive.outline, around, SIZE).unwrap()
+    };
+
+    let drawing = draw(Some(&surface));
+    let parts: Vec<Part> = drawing.shapes.iter().map(|s| s.part).collect();
+    let back = [Part::Terrain, Part::Road, Part::RoadLines, Part::Path];
+    assert_eq!(parts[..4], back);
+    // The strip that was driven lies within the road.
+    let level = |lines: Vec<Vec<(f64, f64)>>, y: f64| {
+        let points = lines
+            .into_iter()
+            .flatten()
+            .filter(move |p| (p.1 - y).abs() < 4.0);
+        points.fold((f64::MAX, f64::MIN), |(low, high), p| {
+            (low.min(p.0), high.max(p.0))
+        })
+    };
+    let road = level(lines(&drawing, Part::Road), 150.0);
+    let driven = level(lines(&drawing, Part::Path), 150.0);
+    assert!(
+        road.0 < driven.0 && driven.1 < road.1,
+        "{road:?} {driven:?}"
+    );
+    // Level ground has the same lines, whichever part they belong to.
+    let plain = draw(None);
+    assert!(lines(&plain, Part::Road).is_empty() && lines(&plain, Part::RoadLines).is_empty());
+    let count = |d: &Drawing, part| lines(d, part).iter().map(Vec::len).sum::<usize>();
+    assert!(count(&drawing, Part::Terrain) < count(&plain, Part::Terrain));
 }

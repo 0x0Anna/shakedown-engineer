@@ -45,6 +45,7 @@ mod ground;
 mod overlay;
 mod path;
 mod stage;
+mod surface;
 mod view;
 
 pub use corners::{detect_corners, Corner, CornerOptions, Direction};
@@ -55,6 +56,7 @@ pub use overlay::{
 };
 pub use path::{logged_direction, PathPosition, PositionSource, TrackError, TrackPath, TrackPoint};
 pub use stage::{acr_ground, driven_stage, DrivenStage, StageProbe};
+pub use surface::RoadSurface;
 pub use view::{svg_path_commands, Bounds, NearestPoint, Viewport};
 
 #[cfg(test)]

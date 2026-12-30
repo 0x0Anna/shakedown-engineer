@@ -34,8 +34,8 @@ Working in the app:
 - **Stage map and car view** — the driven path, and the car's travel, roll,
   pitch, camber and g-g diagram at the cursor, standing on the slope of the road,
   with an elevation profile.
-- **Car on the road** — the car in 3D on the road it drove, with the stage's own
-  ground around it. RBR's is read from the install, except for stages whose authors
+- **Car on the road** — the car in 3D with the path it drove in magenta, and the
+  stage's own ground around it: the road in grey, the rest in green. RBR's is read from the install, except for stages whose authors
   protected them. AC Rally's is read from the game once per version, and needs
   [retoc](https://github.com/trumank/retoc) and the Oodle library
   (`oo2core_9_win64.dll`) together in `%LOCALAPPDATA%\Programs\retoc`.

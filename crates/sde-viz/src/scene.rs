@@ -5,7 +5,7 @@
 //! be read. The strip of road the car drove is there on every stage.
 
 use sde_analysis::{GeometryConfig, PerCorner};
-use sde_gis::{svg_path_commands, GroundMesh};
+use sde_gis::{svg_path_commands, GroundMesh, RoadSurface};
 
 use crate::draw::{Drawing, Part, Points, Shape};
 use crate::{CarPose, HeightOf, Outline, Road, Station};
@@ -47,6 +47,9 @@ const RUNG_M: f64 = 2.0;
 #[derive(Clone, Copy, Default)]
 pub struct Surroundings<'a> {
     pub ground: Option<&'a GroundMesh>,
+    /// Which of the ground is road.
+    pub surface: Option<&'a RoadSurface>,
+    /// The road as driven.
     pub road: Option<&'a Road>,
 }
 
@@ -107,12 +110,16 @@ pub fn scene(
     };
     if let Some(ground) = around.ground {
         let middle = [at.x + GRID_AHEAD_M * cos, at.y + GRID_AHEAD_M * sin];
-        let lines = grid(ground, middle, [at.x, at.y, base]);
-        add(Part::Terrain, &camera.lines(&lines));
+        let grid = Grid::new(ground, around.surface, middle, [at.x, at.y, base]);
+        let (terrain, on_road) = grid.lines();
+        let (road, edges) = grid.road();
+        add(Part::Terrain, &camera.lines(&terrain));
+        add(Part::Road, &facing(camera.areas(&road)));
+        add(Part::RoadLines, &camera.lines(&[on_road, edges].concat()));
     }
     if let Some(road) = around.road {
         add(
-            Part::Road,
+            Part::Path,
             &camera.lines(&strip(road, at.distance_m, lower)),
         );
     }
@@ -154,46 +161,184 @@ fn nearest(road: &Road, distance_m: f64) -> Option<&Station> {
         .filter(|s| gap(s) <= 2.0 * road.spacing_m)
 }
 
-/// Lines a metre apart, laid over the ground. The meshes themselves are too
-/// uneven to draw: from triangles of 50 m to thousands on a few metres.
-fn grid(ground: &GroundMesh, middle: [f64; 2], car: Point) -> Vec<Vec<Point>> {
-    let first = middle.map(|v| (v / GRID_M).round());
-    let count = 2 * GRID_REACH + 1;
-    let at = |column: i32, row: i32| {
-        let x = (first[0] + f64::from(column - GRID_REACH)) * GRID_M;
-        let y = (first[1] + f64::from(row - GRID_REACH)) * GRID_M;
-        let away = (x - car[0]).hypot(y - car[1]);
-        let reach = (x - middle[0]).hypot(y - middle[1]);
-        if reach > f64::from(GRID_REACH) * GRID_M {
+/// Points a metre apart on the ground. The meshes themselves are too uneven to
+/// draw: from triangles of 50 m to thousands on a few metres.
+struct Grid<'a> {
+    ground: &'a GroundMesh,
+    surface: Option<&'a RoadSurface>,
+    car: Point,
+    /// By row, then column.
+    points: Vec<Vec<Option<Spot>>>,
+    /// Where the edge of the road crosses from a point to the next one in its
+    /// row, and in its column.
+    across: Vec<Vec<Option<Point>>>,
+    along: Vec<Vec<Option<Point>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Spot {
+    at: Point,
+    on_road: bool,
+}
+
+impl<'a> Grid<'a> {
+    fn new(
+        ground: &'a GroundMesh,
+        surface: Option<&'a RoadSurface>,
+        middle: [f64; 2],
+        car: Point,
+    ) -> Self {
+        let mut grid = Self {
+            ground,
+            surface,
+            car,
+            points: Vec::new(),
+            across: Vec::new(),
+            along: Vec::new(),
+        };
+        let first = middle.map(|v| (v / GRID_M).round());
+        let place = |i: i32, axis: usize| (first[axis] + f64::from(i - GRID_REACH)) * GRID_M;
+        let count = 2 * GRID_REACH + 1;
+        let spot = |column: i32, row: i32| {
+            let (x, y) = (place(column, 0), place(row, 1));
+            let reach = (x - middle[0]).hypot(y - middle[1]);
+            (reach <= f64::from(GRID_REACH) * GRID_M)
+                .then(|| grid.spot(x, y))
+                .flatten()
+        };
+        let points: Vec<Vec<Option<Spot>>> = (0..count)
+            .map(|row| (0..count).map(|column| spot(column, row)).collect())
+            .collect();
+        grid.points = points;
+        let size = grid.points.len();
+        let edges = |down: usize, right: usize| -> Vec<Vec<Option<Point>>> {
+            let edge = |row: usize, column: usize| {
+                let to = grid.points.get(row + down)?.get(column + right)?;
+                grid.road_edge(grid.points[row][column]?, (*to)?)
+            };
+            (0..size)
+                .map(|row| (0..size).map(|column| edge(row, column)).collect())
+                .collect()
+        };
+        let (across, along) = (edges(0, 1), edges(1, 0));
+        (grid.across, grid.along) = (across, along);
+        grid
+    }
+
+    fn spot(&self, x: f64, y: f64) -> Option<Spot> {
+        let away = (x - self.car[0]).hypot(y - self.car[1]);
+        let above = OVERHEAD_M + RISE * away;
+        let on = self.ground.surface_at(x, y, self.car[2], above)?;
+        Some(Spot {
+            at: [x, y, on.height_m],
+            on_road: self.surface.is_some_and(|s| s.contains(on.part)),
+        })
+    }
+
+    /// Where the road ends between two points, if one of them is on it.
+    fn road_edge(&self, a: Spot, b: Spot) -> Option<Point> {
+        if a.on_road == b.on_road || !joined(a.at, b.at) {
             return None;
         }
-        let height = ground.surface_at(x, y, car[2], OVERHEAD_M + RISE * away)?;
-        Some([x, y, height.height_m])
-    };
-    let points: Vec<Vec<Option<Point>>> = (0..count)
-        .map(|row| (0..count).map(|column| at(column, row)).collect())
-        .collect();
-    let mut lines = Vec::new();
-    let mut follow = |along: &mut dyn Iterator<Item = Option<Point>>| {
-        let mut line: Vec<Point> = Vec::new();
-        for point in along {
-            let goes_on = point
-                .zip(line.last())
-                .is_some_and(|(p, last)| (p[2] - last[2]).abs() <= STEP_M);
-            if !goes_on {
-                lines.push(std::mem::take(&mut line));
+        let (mut on, mut off) = if a.on_road {
+            (a.at, b.at)
+        } else {
+            (b.at, a.at)
+        };
+        // To 6 cm.
+        for _ in 0..4 {
+            let half = [0, 1, 2].map(|i| f64::midpoint(on[i], off[i]));
+            match self.spot(half[0], half[1]) {
+                Some(spot) if spot.on_road => on = spot.at,
+                _ => off = half,
             }
-            line.extend(point);
         }
-        lines.push(line);
-    };
-    let size = points.len();
-    for i in 0..size {
-        follow(&mut points[i].iter().copied());
-        follow(&mut points.iter().map(|row| row[i]));
+        Some(on)
     }
-    lines.retain(|line| line.len() > 1);
-    lines
+
+    /// Along the rows and columns: over the ground, and over the road.
+    fn lines(&self) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
+        let (mut terrain, mut road) = (Vec::new(), Vec::new());
+        let mut follow = |along: &mut dyn Iterator<Item = (Option<Spot>, Option<Point>)>| {
+            let mut line: Vec<Point> = Vec::new();
+            let mut on_road = false;
+            // The edge of the road between the last point and this one.
+            let mut edge = None;
+            for (spot, next_edge) in along {
+                let mut end = |line: &mut Vec<Point>, on_road: bool| {
+                    let line = std::mem::take(line);
+                    if line.len() > 1 {
+                        if on_road { &mut road } else { &mut terrain }.push(line);
+                    }
+                };
+                let goes_on = spot
+                    .zip(line.last())
+                    .is_some_and(|(spot, last)| joined(spot.at, *last));
+                if !goes_on {
+                    end(&mut line, on_road);
+                }
+                if let Some(spot) = spot {
+                    if spot.on_road != on_road {
+                        line.extend(edge.filter(|_| goes_on));
+                        end(&mut line, on_road);
+                        line.extend(edge.filter(|_| goes_on));
+                        on_road = spot.on_road;
+                    }
+                    line.push(spot.at);
+                }
+                edge = next_edge;
+            }
+            if line.len() > 1 {
+                if on_road { &mut road } else { &mut terrain }.push(line);
+            }
+        };
+        for i in 0..self.points.len() {
+            let row = self.points[i].iter().zip(&self.across[i]);
+            follow(&mut row.map(|(spot, edge)| (*spot, *edge)));
+            let column = self.points.iter().zip(&self.along);
+            follow(&mut column.map(|(spots, edges)| (spots[i], edges[i])));
+        }
+        (terrain, road)
+    }
+
+    /// The surface of the road, one piece per square, and its edges.
+    fn road(&self) -> (Vec<Vec<Point>>, Vec<Vec<Point>>) {
+        let (mut areas, mut edges) = (Vec::new(), Vec::new());
+        for row in 1..self.points.len() {
+            for column in 1..self.points.len() {
+                // Around the square, with what is between each corner and the
+                // next.
+                let (r, c) = (row - 1, column - 1);
+                let corners = [
+                    (self.points[r][c], self.across[r][c]),
+                    (self.points[r][column], self.along[r][column]),
+                    (self.points[row][column], self.across[row][c]),
+                    (self.points[row][c], self.along[r][c]),
+                ];
+                let mut area = Vec::new();
+                let mut crossed = Vec::new();
+                for (corner, edge) in corners {
+                    area.extend(corner.filter(|spot| spot.on_road).map(|spot| spot.at));
+                    area.extend(edge);
+                    crossed.extend(edge);
+                }
+                let whole = corners.iter().all(|(corner, _)| corner.is_some());
+                let level = area.windows(2).all(|w| joined(w[0], w[1]));
+                if whole && level && area.len() > 2 {
+                    areas.push(closed(area));
+                    if crossed.len() == 2 {
+                        edges.push(crossed);
+                    }
+                }
+            }
+        }
+        (areas, edges)
+    }
+}
+
+/// Whether two neighbouring points are on the same thing.
+fn joined(a: Point, b: Point) -> bool {
+    (a[2] - b[2]).abs() <= STEP_M
 }
 
 /// Both edges of the road as driven, and rungs between them.
@@ -244,6 +389,14 @@ impl Camera {
             up: cross(right, ahead),
             page: [width, height],
         }
+    }
+
+    /// Closed lines as they appear on the page, without those that come too
+    /// near.
+    fn areas(&self, areas: &[Vec<Point>]) -> Vec<Points> {
+        let ahead = |p: &Point| dot(minus(*p, self.eye), self.ahead) >= NEAR_M;
+        let whole = areas.iter().filter(|area| area.iter().all(ahead));
+        self.lines(&whole.cloned().collect::<Vec<_>>())
     }
 
     /// Lines as they appear on the page, cut where they come too near.
