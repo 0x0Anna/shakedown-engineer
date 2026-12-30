@@ -32,7 +32,7 @@ slint-build = "1.17"
 # headers. Slint uses this crate; it is here only to turn the feature on, for the
 # app and for Slint's compiler.
 [target.'cfg(target_os = "linux")'.dependencies]
-fontique = { version = "0.10", default-features = false, features = ["fontconfig-dlopen"] }
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
-fontique = { version = "0.10", default-features = false, features = ["fontconfig-dlopen"] }
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }
