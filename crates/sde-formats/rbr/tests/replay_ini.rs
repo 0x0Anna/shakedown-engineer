@@ -251,3 +251,14 @@ fn io_error_on_missing_file() {
     let err = parse_replay_ini(Path::new("/definitely/does/not/exist/nope.ini")).unwrap_err();
     assert!(matches!(err, sde_rbr::RbrError::Io { .. }), "got {err:?}");
 }
+
+#[test]
+fn a_huge_recovery_count_is_limited_by_the_keys_present() {
+    let info = parse_replay_ini_str(&format!(
+        "[RunkiSpots]\nCount = {}\nR1Tim = 35\nR7Pos = 120.5\n",
+        usize::MAX
+    ));
+    assert_eq!(info.recovery_spots.len(), 2);
+    assert_eq!(info.recovery_spots[0].penalty_secs, Some(35.0));
+    assert_eq!(info.recovery_spots[1].position_m, Some(120.5));
+}

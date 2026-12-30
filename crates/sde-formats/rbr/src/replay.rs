@@ -11,7 +11,7 @@
 //! (see `docs/FORMATS.md`). Everything is optional: these files are written by
 //! several NGPCarMenu/RSF versions and older ones omit fields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::error::RbrError;
@@ -280,13 +280,26 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
 /// triples numbered from 1.
 ///
 /// `Count` is trusted only as far as it agrees with the keys actually
-/// present — a spot is emitted only if at least one of its three keys
-/// exists, so an inflated `Count` yields fewer spots rather than a run of
-/// empty ones.
+/// present — only the numbers that some key names are looked up, and a spot
+/// is emitted only if at least one of its three keys has a value. An
+/// inflated `Count` then costs no time and yields no empty spots.
 fn parse_recovery_spots(ini: &Ini) -> Vec<RecoverySpot> {
     let count: usize = ini.get_parsed(RUNKI_SPOTS, "Count").unwrap_or(0);
 
-    (1..=count)
+    let numbered: BTreeSet<usize> = ini
+        .section(RUNKI_SPOTS)
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .filter_map(|key| {
+            let rest = key.strip_prefix('r')?;
+            let digits = rest.len().checked_sub(3)?;
+            rest.get(..digits)?.parse().ok()
+        })
+        .filter(|i| (1..=count).contains(i))
+        .collect();
+
+    numbered
+        .into_iter()
         .map(|i| {
             (
                 ini.get_nonempty(RUNKI_SPOTS, &format!("R{i}Typ")),
