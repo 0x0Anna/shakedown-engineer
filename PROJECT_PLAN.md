@@ -67,10 +67,16 @@ everywhere. The libraries take runs from different sessions already (`sde_core::
 - **Vehicle view:** the same for every run at the cursor. Drawings (car, travel, roll, pitch, g-g)
   lie over each other in the run's color; numbers (tyre load and slip, travel, steering, speed, gear,
   rpm, pedals) stand side by side, with the difference from the reference.
+- **Tyres at a glance:** a circle per wheel that grows with load, with load and slip in percent, to
+  read during playback.
+- **Driver strip:** steering, pedals, gear and rpm together beside the map, not only in charts.
 - **Charts:** a channel of every run over distance, with a dot per run, and the time delta.
 - **Playback** in two modes: *same time*, which shows the gap on the road, and *same place*, which
-  compares line and car at one point of the stage. The delta to the reference shows in both.
+  compares line and car at one point of the stage. The delta to the reference shows in both, as a
+  colored badge that stays in view.
 - **Analysis:** the reports of two runs side by side.
+- **Scale:** a scale in metres on the map, so that the gap between cars and lines can be read when
+  zoomed in.
 
 Lines can only be laid over each other when both recordings have positions in the same game's world, or
 GPS projected around one shared origin (now each recording has its own). A path estimated from speed and
@@ -78,6 +84,9 @@ heading drifts, so say so instead of showing it as a difference in line.
 
 Start with the state: replace the single session in `AppState` with a list of runs, each with its own
 session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
+
+First version: open a second recording, and show both lines, both markers, speed of both over
+distance, and the delta badge. The turning map, the tyre view and the rest follow.
 
 ### Upkeep
 
