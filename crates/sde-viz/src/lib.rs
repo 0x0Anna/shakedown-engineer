@@ -15,6 +15,7 @@ pub mod draw;
 mod ground;
 mod outline;
 mod pose;
+mod road;
 pub mod scope;
 mod suspension;
 
@@ -23,3 +24,4 @@ pub use outline::Outline;
 pub use pose::{
     Body, Camber, CamberSource, CarPose, Replay, Steering, WheelTravel, Yaw, YawSource,
 };
+pub use road::{HeightOf, Profile, Road, Station, STATION_SPACING_M};
