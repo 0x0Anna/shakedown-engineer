@@ -1,20 +1,51 @@
 name: Nightly
 
-# Scheduled build+test against both the pinned stable toolchain and Rust nightly,
-# so upstream Rust/dependency regressions surface even without a push. Lightweight
-# by design (no fmt/clippy gate) — failures are visible in the Actions tab, which is
-# sufficient for a solo/small project (no external notifications wired up).
+# Build+test on current stable and nightly Rust, so that a new toolchain or runner image
+# that breaks the build shows up early. Runs for release tags, every Monday, and on other
+# days if main has a commit this workflow has not tested yet. No fmt/clippy gate; failures
+# are visible in the Actions tab.
 
 on:
   schedule:
     - cron: "0 6 * * *" # daily, 06:00 UTC
+  push:
+    tags:
+      - "v*"
   workflow_dispatch: {} # allow manual trigger from the Actions tab
+
+permissions:
+  contents: read
+  actions: read # to look up earlier runs
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: anything to test?
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNS: repos/${{ github.repository }}/actions/workflows/nightly.yml/runs
+        run: |
+          tested=0
+          # On Mondays test in any case: the toolchain changes also when main does not.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" != 1 ]; then
+            # If the lookup fails, test anyway.
+            tested=$(gh api "$RUNS?head_sha=$GITHUB_SHA&status=completed" --jq \
+              '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")] | length') || tested=0
+          fi
+          echo "Completed runs for $GITHUB_SHA: $tested"
+          if [ "$tested" = 0 ]; then run=true; else run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: build+test (${{ matrix.toolchain }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -29,9 +60,13 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
 
+      # Reads CI's cache. Nightly gets none: its compiler is new each day, so a cache
+      # would rarely match.
       - uses: Swatinem/rust-cache@v2
+        if: matrix.toolchain == 'stable'
         with:
-          key: ${{ matrix.toolchain }}
+          shared-key: ci
+          save-if: false
 
-      - run: cargo build --workspace
-      - run: cargo test --workspace
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
