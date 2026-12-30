@@ -4,12 +4,13 @@
 //! degrees at most, so the side and axle views show them up to
 //! [`EXAGGERATION`] times larger; say so next to the drawing. Suspension
 //! travel is to scale: enlarged, a compressed car would sink into the ground.
+//! So is the slope of the ground, on which the whole car is turned.
 
 use sde_analysis::{Corner, GeometryConfig, PerCorner};
 use sde_gis::{svg_path_commands, Viewport};
 
 use crate::suspension::{ARM_PIVOT, BALL_JOINT, STRUT_TOP};
-use crate::{CarPose, Outline};
+use crate::{CarPose, Outline, Steepest};
 
 /// How much larger than life roll, pitch and camber are drawn. Roll and pitch
 /// less so where the body would touch the ground.
@@ -21,6 +22,9 @@ const FULL_LOCK_DEG: f64 = 30.0;
 const MARGIN_MM: f64 = 120.0;
 /// The body is never drawn lower than this.
 const CLEARANCE_MM: f64 = 30.0;
+/// Drawings keep room for ground up to this steep, and grow for the moments
+/// that are steeper.
+const MOST_ROOM_DEG: f64 = 25.0;
 /// Room above the roof for a body rising off its wheels.
 const VIEW_HEIGHT_MM: f64 = 1950.0;
 
@@ -58,12 +62,64 @@ pub struct Drawing {
     pub shapes: Vec<Shape>,
 }
 
-impl Drawing {
+/// A [`Drawing`] whose points can still be moved.
+struct Sketch {
+    width: f64,
+    height: f64,
+    parts: Vec<(Part, Vec<Points>)>,
+}
+
+impl Sketch {
+    const fn new(width: f64, height: f64) -> Self {
+        Self {
+            width,
+            height,
+            parts: Vec::new(),
+        }
+    }
+
     fn add(&mut self, part: Part, lines: &[Points]) {
-        self.shapes.push(Shape {
+        self.parts.push((part, lines.to_vec()));
+    }
+
+    fn finish(self) -> Drawing {
+        let shape = |(part, lines): (Part, Vec<Points>)| Shape {
             part,
-            commands: svg_path_commands(lines),
-        });
+            commands: svg_path_commands(&lines),
+        };
+        Drawing {
+            width: self.width,
+            height: self.height,
+            shapes: self.parts.into_iter().map(shape).collect(),
+        }
+    }
+
+    /// Turned clockwise about its middle, on a page with room to turn it up to
+    /// `room_deg` either way. The page has the same size for any angle within
+    /// that, so the car keeps its scale from one moment to the next.
+    fn turned(mut self, clockwise_deg: f64, room_deg: f64) -> Drawing {
+        const STEPS: u32 = 16;
+        let most = room_deg.clamp(0.0, MOST_ROOM_DEG).max(clockwise_deg.abs());
+        let (old_width, old_height) = (self.width, self.height);
+        let extent = |along: f64, across: f64| {
+            let at = |step: u32| {
+                let angle = (most * f64::from(step) / f64::from(STEPS)).to_radians();
+                along * angle.cos() + across * angle.sin()
+            };
+            (0..=STEPS).map(at).fold(along, f64::max)
+        };
+        self.width = extent(old_width, old_height);
+        self.height = extent(old_height, old_width);
+        let (dx, dy) = (
+            (self.width - old_width) / 2.0,
+            (self.height - old_height) / 2.0,
+        );
+        let (x, y) = (self.width / 2.0, self.height / 2.0);
+        for line in self.parts.iter_mut().flat_map(|(_, lines)| lines) {
+            let moved = line.iter().map(|&(px, py)| (px + dx, py + dy)).collect();
+            *line = turned(moved, x, y, clockwise_deg.to_radians());
+        }
+        self.finish()
     }
 }
 
@@ -113,11 +169,7 @@ pub fn top(
     let (tail, nose) = outline.side.extent();
     let front = MARGIN_MM + nose - geometry.wheelbase_mm;
     let rear = front + geometry.wheelbase_mm;
-    let mut drawing = Drawing {
-        width: 2.0 * middle,
-        height: rear - tail + MARGIN_MM,
-        shapes: Vec::new(),
-    };
+    let mut drawing = Sketch::new(2.0 * middle, rear - tail + MARGIN_MM);
     let place = |lines: &[Points]| -> Vec<Points> {
         let on_screen = |&(x, ahead): &(f64, f64)| (middle + x, rear - ahead);
         let line = |l: &Points| closed(l.iter().map(on_screen).collect());
@@ -168,7 +220,7 @@ pub fn top(
         drawing.add(Part::Travel, &fills);
         drawing.add(Part::TravelScale, &scales);
     }
-    drawing
+    drawing.finish()
 }
 
 /// A straight line between `a` and `b` with a coil in its upper part.
@@ -229,9 +281,15 @@ fn mean(a: f64, b: f64) -> f64 {
 }
 
 /// From the car's right, nose to the right: pitch, dive and squat. Each axle
-/// is the average of its two wheels. `None` without suspension travel.
+/// is the average of its two wheels. The car stands on the slope of the
+/// ground, if known. `None` without suspension travel.
 #[must_use]
-pub fn side(pose: &CarPose, geometry: &GeometryConfig, outline: &Outline) -> Option<Drawing> {
+pub fn side(
+    pose: &CarPose,
+    geometry: &GeometryConfig,
+    outline: &Outline,
+    steepest: Steepest,
+) -> Option<Drawing> {
     let PerCorner([fl, fr, rl, rr]) = pose.travel?.change_mm;
     let (tail, nose) = outline.side.extent();
     let rear = MARGIN_MM - tail;
@@ -249,11 +307,7 @@ pub fn side(pose: &CarPose, geometry: &GeometryConfig, outline: &Outline) -> Opt
 
     let hub = GROUND_MM - outline.wheel_radius;
     let width = rear + nose + MARGIN_MM;
-    let mut drawing = Drawing {
-        width,
-        height: VIEW_HEIGHT_MM,
-        shapes: Vec::new(),
-    };
+    let mut drawing = Sketch::new(width, VIEW_HEIGHT_MM);
     drawing.add(Part::Ground, &[vec![(0.0, GROUND_MM), (width, GROUND_MM)]]);
     drawing.add(Part::Body, &placed(body));
     drawing.add(Part::Window, &placed(on_page(&outline.side.windows)));
@@ -263,7 +317,9 @@ pub fn side(pose: &CarPose, geometry: &GeometryConfig, outline: &Outline) -> Opt
     );
     let struts = [rear, front].map(|x| strut((x, hub), place((x, STRUT_TOP.1 + 60.0))));
     drawing.add(Part::Strut, &struts);
-    Some(drawing)
+    // The nose is on the right, so uphill is counter-clockwise.
+    let uphill = pose.ground.map_or(0.0, |g| g.slope_deg);
+    Some(drawing.turned(-uphill, steepest.slope_deg))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,13 +330,15 @@ pub enum Axle {
 
 /// One axle from behind: travel of both its wheels, the body's lean above
 /// them, and camber. The suspension is the generic one camber is estimated
-/// on. `None` without suspension travel.
+/// on. The car stands on the bank of the ground, if known. `None` without
+/// suspension travel.
 #[must_use]
 pub fn axle(
     pose: &CarPose,
     geometry: &GeometryConfig,
     outline: &Outline,
     axle: Axle,
+    steepest: Steepest,
 ) -> Option<Drawing> {
     let travel = pose.travel?;
     let (left, right, track) = match axle {
@@ -307,11 +365,7 @@ pub fn axle(
     };
 
     let width = 2.0 * middle;
-    let mut drawing = Drawing {
-        width,
-        height: VIEW_HEIGHT_MM,
-        shapes: Vec::new(),
-    };
+    let mut drawing = Sketch::new(width, VIEW_HEIGHT_MM);
     drawing.add(Part::Ground, &[vec![(0.0, GROUND_MM), (width, GROUND_MM)]]);
     drawing.add(Part::Body, &placed(body));
     drawing.add(Part::Window, &placed(on_page(&outline.back.windows)));
@@ -345,7 +399,9 @@ pub fn axle(
     drawing.add(Part::Arm, &arms);
     let struts = sides.map(|(i, outward)| strut(joints[i], on_body(i, outward, STRUT_TOP)));
     drawing.add(Part::Strut, &struts);
-    Some(drawing)
+    // Left is left, so higher on the left is clockwise.
+    let bank = pose.ground.map_or(0.0, |g| g.bank_deg);
+    Some(drawing.turned(bank, steepest.bank_deg))
 }
 
 /// The car on a map as an arrowhead `size_px` long, pointing along its yaw.

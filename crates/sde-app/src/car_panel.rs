@@ -10,7 +10,10 @@ use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
 use sde_rbr::car_model;
 use sde_viz::draw::{self, Axle, Drawing, Part};
 use sde_viz::scope::{self, Force, ForceSource, Scope};
-use sde_viz::{Body, CamberSource, CarPose, Outline, Replay, Steering, WheelTravel, YawSource};
+use sde_viz::{
+    Attitude, Body, CamberSource, CarPose, Ground, GroundSource, Outline, Replay, Steepest,
+    Steering, WheelTravel, YawSource,
+};
 
 use super::{
     current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
@@ -64,6 +67,7 @@ pub fn analysis_config(car: Option<&RealCar>) -> AnalysisConfig {
 /// What the panel needs between cursor moves.
 pub struct CarPanel {
     replay: Replay,
+    steepest: Steepest,
     outline: Outline,
     /// The real car, if the shape and dimensions are its own.
     car_name: Option<String>,
@@ -99,6 +103,7 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 |car| car.outline.clone(),
             ),
             car_name: car.map(|car| car.name.clone()),
+            steepest: replay.steepest(),
             replay,
             key,
             zoom: 1.0,
@@ -371,7 +376,7 @@ impl CarPanel {
             pose.map(|p| draw::top(p, geometry, &self.outline, peak)),
         ));
         window.set_car_side(drawing_data(
-            pose.and_then(|p| draw::side(p, geometry, &self.outline)),
+            pose.and_then(|p| draw::side(p, geometry, &self.outline, self.steepest)),
         ));
         let wheels = pose.and_then(|p| p.travel).map(wheel_texts);
         window.set_car_wheel_texts(model(wheels.unwrap_or_default()));
@@ -385,7 +390,13 @@ impl CarPanel {
                         CamberSource::EstimatedChange => "camber est.",
                     };
                     Some(AxleData {
-                        drawing: drawing_data(draw::axle(p, geometry, &self.outline, axle)),
+                        drawing: drawing_data(draw::axle(
+                            p,
+                            geometry,
+                            &self.outline,
+                            axle,
+                            self.steepest,
+                        )),
                         text: format!(
                             "{name} {word} {} | {}",
                             signed_degrees(camber.deg.0[left]),
@@ -407,6 +418,8 @@ impl CarPanel {
 
         let mut lines = vec![steering_text(pose.steering)];
         lines.extend(pose.body.map(body_text));
+        lines.extend(pose.attitude.map(attitude_text));
+        lines.extend(pose.ground.map(ground_text));
         window.set_car_state_text(lines.join("\n").into());
 
         let mut notes = Vec::new();
@@ -417,7 +430,7 @@ impl CarPanel {
             Ok(baseline) => {
                 let car = self.car_name.as_deref().unwrap_or("a generic car");
                 notes.push(format!(
-                    "Roll and pitch are estimated from suspension travel on {car} \
+                    "Roll and pitch on the wheels are estimated from suspension travel on {car} \
                      ({:.0} mm track, {:.0} mm wheelbase), and drawn up to {:.0}x larger. \
                      Suspension travel is to scale.",
                     f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
@@ -448,6 +461,20 @@ impl CarPanel {
                 }
             }
             Err(e) => notes.push(format!("No suspension view: {e}.")),
+        }
+        if let Some(ground) = pose.ground {
+            notes.push(
+                match ground.source {
+                    GroundSource::ContactPoints => {
+                        "The road is measured where the tyres touch it, and drawn to scale."
+                    }
+                    GroundSource::Suspension => {
+                        "The road is worked out from the car's recorded angles and its \
+                         suspension, and drawn to scale."
+                    }
+                }
+                .into(),
+            );
         }
         if pose
             .yaw
@@ -567,19 +594,38 @@ fn steering_text(steering: Option<Steering>) -> String {
     format!("Steering {amount}{side}")
 }
 
-fn body_text(body: Body) -> String {
-    let angle = |deg: f64, positive: &str, negative: &str| {
-        let size = format!("{:.1}\u{b0}", deg.abs());
-        // Which way means nothing once it rounds to level.
-        if size.starts_with("0.0") {
-            return size;
-        }
-        format!("{size} {}", if deg > 0.0 { positive } else { negative })
-    };
+fn angle_text(deg: f64, positive: &str, negative: &str) -> String {
+    let size = format!("{:.1}\u{b0}", deg.abs());
+    // Which way means nothing once it rounds to level.
+    if size.starts_with("0.0") {
+        return size;
+    }
+    format!("{size} {}", if deg > 0.0 { positive } else { negative })
+}
+
+fn roll_and_pitch(roll_deg: f64, pitch_deg: f64) -> String {
     format!(
-        "Estimated:\nroll {}\npitch {}",
-        angle(body.roll_deg, "right", "left"),
-        angle(body.pitch_deg, "nose up", "nose down")
+        "roll {}\npitch {}",
+        angle_text(roll_deg, "right", "left"),
+        angle_text(pitch_deg, "nose up", "nose down")
+    )
+}
+
+fn body_text(body: Body) -> String {
+    let angles = roll_and_pitch(body.roll_deg, body.pitch_deg);
+    format!("On its wheels (est.):\n{angles}")
+}
+
+fn attitude_text(attitude: Attitude) -> String {
+    let angles = roll_and_pitch(attitude.roll_deg, attitude.pitch_deg);
+    format!("Against level:\n{angles}")
+}
+
+fn ground_text(ground: Ground) -> String {
+    format!(
+        "Road:\nalong {}\nacross {}",
+        angle_text(ground.slope_deg, "uphill", "downhill"),
+        angle_text(ground.bank_deg, "to right", "to left")
     )
 }
 
@@ -687,7 +733,16 @@ mod tests {
         };
         assert_eq!(
             body_text(body),
-            "Estimated:\nroll 1.2\u{b0} left\npitch 0.0\u{b0}"
+            "On its wheels (est.):\nroll 1.2\u{b0} left\npitch 0.0\u{b0}"
+        );
+        let ground = Ground {
+            slope_deg: -4.4,
+            bank_deg: 2.1,
+            source: GroundSource::ContactPoints,
+        };
+        assert_eq!(
+            ground_text(ground),
+            "Road:\nalong 4.4\u{b0} downhill\nacross 2.1\u{b0} to right"
         );
     }
 }

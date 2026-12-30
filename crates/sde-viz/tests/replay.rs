@@ -9,11 +9,14 @@ use sde_core::{Channel, KeyChannelMap, Session};
 use sde_gis::Viewport;
 use sde_viz::draw::{self, Axle, Part};
 use sde_viz::scope::ForceSource;
-use sde_viz::Outline;
-use sde_viz::{CamberSource, Replay, YawSource};
+use sde_viz::{CamberSource, GroundSource, Outline, Replay, Steepest, YawSource};
 
 const RADIUS: f64 = 50.0;
 const LAP_S: f64 = 20.0;
+const FLAT: Steepest = Steepest {
+    slope_deg: 0.0,
+    bank_deg: 0.0,
+};
 
 fn channel(name: &str, units: &str, f: impl Fn(f64) -> f64) -> Channel {
     let timecodes: Vec<f64> = (0..2200).map(|i| f64::from(i) * 10.0).collect();
@@ -128,7 +131,7 @@ fn drawings_lean_dive_and_steer_the_right_way() {
     let g = r.geometry();
 
     // Behind the car: right side lower. `y` grows downwards.
-    let front = draw::axle(&pose, g, &Outline::generic(g), Axle::Front).unwrap();
+    let front = draw::axle(&pose, g, &Outline::generic(g), Axle::Front, FLAT).unwrap();
     let struts = part(&front, Part::Strut);
     let (left_top, right_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
     assert!(left_top.0 < right_top.0);
@@ -146,7 +149,7 @@ fn drawings_lean_dive_and_steer_the_right_way() {
 
     // From the side: rear wheel on the left, nose lower.
     let struts = part(
-        &draw::side(&pose, g, &Outline::generic(g)).unwrap(),
+        &draw::side(&pose, g, &Outline::generic(g), FLAT).unwrap(),
         Part::Strut,
     );
     let (rear_top, front_top) = (struts[struts.len() / 2 - 1], struts[struts.len() - 1]);
@@ -163,9 +166,9 @@ fn drawings_lean_dive_and_steer_the_right_way() {
 
     for drawing in [
         top,
-        draw::side(&pose, g, &Outline::generic(g)).unwrap(),
+        draw::side(&pose, g, &Outline::generic(g), FLAT).unwrap(),
         front,
-        draw::axle(&pose, g, &Outline::generic(g), Axle::Rear).unwrap(),
+        draw::axle(&pose, g, &Outline::generic(g), Axle::Rear, FLAT).unwrap(),
     ] {
         for shape in &drawing.shapes {
             for (x, y) in points(&shape.commands) {
@@ -195,12 +198,13 @@ fn the_body_never_sinks_into_the_ground() {
     for time in [7000.0, 15_000.0] {
         let pose = r.pose(0, time);
         for drawing in [
-            draw::side(&pose, r.geometry(), &Outline::generic(r.geometry())).unwrap(),
+            draw::side(&pose, r.geometry(), &Outline::generic(r.geometry()), FLAT).unwrap(),
             draw::axle(
                 &pose,
                 r.geometry(),
                 &Outline::generic(r.geometry()),
                 Axle::Front,
+                FLAT,
             )
             .unwrap(),
             draw::axle(
@@ -208,6 +212,7 @@ fn the_body_never_sinks_into_the_ground() {
                 r.geometry(),
                 &Outline::generic(r.geometry()),
                 Axle::Rear,
+                FLAT,
             )
             .unwrap(),
         ] {
@@ -357,7 +362,7 @@ fn missing_channels_leave_only_their_own_part_empty() {
     assert!((yaw.rad - FRAC_PI_2).abs() < 0.05, "{yaw:?}");
     assert!(pose.travel.is_none() && pose.body.is_none());
     assert!(r.baseline().is_err());
-    assert!(draw::side(&pose, r.geometry(), &Outline::generic(r.geometry())).is_none());
+    assert!(draw::side(&pose, r.geometry(), &Outline::generic(r.geometry()), FLAT).is_none());
     assert!(pose.steering.is_some());
 
     let nowhere = r.pose(0, 60_000.0);
@@ -487,4 +492,222 @@ fn a_heading_that_contradicts_the_driving_is_not_used() {
     let yaw = replay(&s).pose(0, 7000.0).yaw.unwrap();
     assert_eq!(yaw.source, YawSource::DirectionOfTravel);
     assert!((yaw.rad - FRAC_PI_2).abs() < 0.05);
+}
+
+const UPHILL: f64 = 0.1;
+const BANK: f64 = 0.05;
+
+/// The car of [`run`] on its contact points, on ground that rises along the
+/// car and to its left by the shares above. AC Rally's roll is positive to the
+/// left, so all of it is negative here.
+fn on_a_slope() -> Session {
+    let mut s = run();
+    for (name, ahead, left) in [
+        ("FL", 1.25, 0.75),
+        ("FR", 1.25, -0.75),
+        ("RL", -1.25, 0.75),
+        ("RR", -1.25, -0.75),
+    ] {
+        // Map x is game Z and map y is game X; the car heads along `angle`.
+        let along = move |s: f64| {
+            let a = angle(s);
+            let (x, y) = (RADIUS * a.sin(), RADIUS * (1.0 - a.cos()));
+            (
+                x + ahead * a.cos() - left * a.sin(),
+                y + ahead * a.sin() + left * a.cos(),
+            )
+        };
+        let height = 100.0 + UPHILL * ahead + BANK * left;
+        for c in [
+            channel(&format!("tyre_contact_point_{name}_z"), "m", move |s| {
+                along(s).0
+            }),
+            channel(&format!("tyre_contact_point_{name}_x"), "m", move |s| {
+                along(s).1
+            }),
+            channel(&format!("tyre_contact_point_{name}_y"), "m", move |_| {
+                height
+            }),
+        ] {
+            s.channels.insert(c.name.clone(), c);
+        }
+    }
+    let moving = |s: f64| f64::from(u8::from(s > 2.0));
+    for c in [
+        channel("roll", "rad", move |s| -BANK.atan() - 0.02 * moving(s)),
+        channel("pitch", "rad", move |s| UPHILL.atan() - 0.01 * moving(s)),
+    ] {
+        s.channels.insert(c.name.clone(), c);
+    }
+    s
+}
+
+#[test]
+fn the_ground_is_measured_through_the_contact_points() {
+    let r = replay(&on_a_slope());
+    let pose = r.pose(0, 7000.0);
+    let ground = pose.ground.unwrap();
+    assert_eq!(ground.source, GroundSource::ContactPoints);
+    let (slope, bank) = (UPHILL.atan().to_degrees(), BANK.atan().to_degrees());
+    assert!((ground.slope_deg - slope).abs() < 1e-6, "{ground:?}");
+    assert!((ground.bank_deg - bank).abs() < 1e-6, "{ground:?}");
+    let car = pose.attitude.unwrap();
+    assert!((car.roll_deg - bank - 0.02f64.to_degrees()).abs() < 1e-9);
+    assert!((car.pitch_deg - slope + 0.01f64.to_degrees()).abs() < 1e-9);
+    let steepest = r.steepest();
+    assert!((steepest.slope_deg - slope).abs() < 1e-6 && (steepest.bank_deg - bank).abs() < 1e-6);
+    assert!(r.pose(0, 60_000.0).ground.is_none());
+}
+
+#[test]
+fn the_same_ground_comes_from_an_ld_export() {
+    let mut s = on_a_slope();
+    for wheel in ["FL", "FR", "RL", "RR"] {
+        for axis in ["x", "y", "z"] {
+            let from = format!("tyre_contact_point_{wheel}_{axis}");
+            let mut c = s.channels.remove(&from).unwrap();
+            c.name = format!("tyre_contact_{axis}_{}", wheel.to_lowercase());
+            s.channels.insert(c.name.clone(), c);
+        }
+    }
+    let ground = replay(&s).pose(0, 7000.0).ground.unwrap();
+    assert_eq!(ground.source, GroundSource::ContactPoints);
+    assert!((ground.slope_deg - UPHILL.atan().to_degrees()).abs() < 1e-6);
+}
+
+#[test]
+fn a_moment_without_contact_points_has_no_ground() {
+    let mut s = on_a_slope();
+    for axis in ["x", "y", "z"] {
+        let c = s
+            .channels
+            .get_mut(&format!("tyre_contact_point_RR_{axis}"))
+            .unwrap();
+        for (t, v) in c.timecodes.iter().zip(&mut c.values) {
+            if (6000.0..8000.0).contains(t) {
+                *v = 0.0;
+            }
+        }
+    }
+    let r = replay(&s);
+    assert!(r.pose(0, 7000.0).ground.is_none());
+    assert!(r.pose(0, 9000.0).ground.is_some());
+    assert!(r.pose(0, 7000.0).attitude.is_some());
+}
+
+#[test]
+fn rbr_ground_is_the_car_less_its_suspension() {
+    let mut s = rbr_run();
+    // RBR's roll is positive to the right.
+    let on_wheels = replay(&s).pose(0, 7000.0).body.unwrap();
+    let (roll, pitch) = (on_wheels.roll_deg + 3.0, on_wheels.pitch_deg - 5.0);
+    for c in [
+        channel("roll", "", move |s| {
+            if s > 2.0 { roll } else { 3.0 }.to_radians()
+        }),
+        channel("pitch", "", move |s| {
+            if s > 2.0 { pitch } else { -5.0 }.to_radians()
+        }),
+    ] {
+        s.channels.insert(c.name.clone(), c);
+    }
+    let r = replay(&s);
+    for t in [1000.0, 7000.0] {
+        let ground = r.pose(0, t).ground.unwrap();
+        assert_eq!(ground.source, GroundSource::Suspension);
+        assert!((ground.bank_deg - 3.0).abs() < 1e-6, "{ground:?}");
+        assert!((ground.slope_deg + 5.0).abs() < 1e-6, "{ground:?}");
+    }
+
+    // On its roof, the car says nothing about the ground.
+    let over = channel("roll", "", |s| if s > 5.0 { PI } else { 0.01 * s });
+    s.channels.insert("roll".into(), over);
+    let pose = replay(&s).pose(0, 7000.0);
+    assert!(pose.ground.is_none() && pose.attitude.is_some());
+}
+
+#[test]
+fn roll_of_an_unknown_program_is_not_used() {
+    let mut s = on_a_slope();
+    s.channels.remove("heading");
+    s.channels
+        .retain(|name, _| !name.starts_with("tyre_contact"));
+    let pose = replay(&s).pose(0, 7000.0);
+    assert!(pose.attitude.is_none() && pose.ground.is_none());
+}
+
+#[test]
+fn the_car_is_drawn_on_the_slope_without_changing_scale() {
+    let r = replay(&on_a_slope());
+    let g = r.geometry();
+    let outline = Outline::generic(g);
+    let mut pose = r.pose(0, 7000.0);
+    let rise = |d: &draw::Drawing| {
+        let line = part(d, Part::Ground);
+        // Up the screen from left to right.
+        (line[0].1 - line[1].1) / (line[1].0 - line[0].0)
+    };
+    let side = draw::side(&pose, g, &outline, r.steepest()).unwrap();
+    assert!(
+        (rise(&side) - UPHILL).abs() < 1e-3,
+        "nose on the right, uphill"
+    );
+    let axle = draw::axle(&pose, g, &outline, Axle::Front, r.steepest()).unwrap();
+    assert!((rise(&axle) + BANK).abs() < 1e-3, "higher on the left");
+
+    // The page is the same on level ground, and grows for a steeper moment.
+    pose.ground.as_mut().unwrap().slope_deg = 0.0;
+    let level = draw::side(&pose, g, &outline, r.steepest()).unwrap();
+    assert!(rise(&level).abs() < 1e-9);
+    assert_eq!((level.width, level.height), (side.width, side.height));
+    pose.ground.as_mut().unwrap().slope_deg = -40.0;
+    let steep = draw::side(&pose, g, &outline, r.steepest()).unwrap();
+    assert!(steep.height > side.height);
+    for drawing in [side, axle, level, steep] {
+        for shape in &drawing.shapes {
+            for (x, y) in points(&shape.commands) {
+                assert!((0.0..=drawing.width).contains(&x), "{:?} x {x}", shape.part);
+                assert!(
+                    (0.0..=drawing.height).contains(&y),
+                    "{:?} y {y}",
+                    shape.part
+                );
+            }
+        }
+    }
+}
+
+/// A real drive: `sde-acr`'s excerpt.
+#[test]
+fn a_real_car_lies_on_its_ground_while_its_wheels_do() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sde-formats/acr/tests/fixtures/acr_0_7_sweden_rally2_excerpt.csv");
+    let s = Session::load(&path).unwrap();
+    let r = Replay::new(&s, &[s.default_range()], &AnalysisConfig::default());
+    let loads = ["FL", "FR", "RL", "RR"].map(|w| &s.channels[&format!("wheel_load_{w}")].values);
+    let (mut standing, mut on_one_wheel) = (0, 0);
+    for (i, &t) in s.channels["roll"].timecodes.iter().enumerate() {
+        let pose = r.pose(0, t);
+        let (car, ground) = (pose.attitude.unwrap(), pose.ground.unwrap());
+        assert_eq!(ground.source, GroundSource::ContactPoints);
+        let roll = car.roll_deg - ground.bank_deg;
+        let pitch = car.pitch_deg - ground.slope_deg;
+        match loads.iter().filter(|load| load[i] > 0.0).count() {
+            // With a wrong sign the angles would add up instead.
+            4 => {
+                assert!(roll.abs() < 3.0 && pitch.abs() < 2.0, "{car:?} {ground:?}");
+                standing += 1;
+            }
+            // Thrown up at 96 km/h: the contact points stay on the ground.
+            1 => {
+                assert!(roll > 25.0 && ground.bank_deg.abs() < 1.0, "{ground:?}");
+                on_one_wheel += 1;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        standing > 50 && on_one_wheel == 1,
+        "{standing} {on_one_wheel}"
+    );
 }

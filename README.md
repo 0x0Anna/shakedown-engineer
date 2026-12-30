@@ -32,7 +32,7 @@ Working in the app:
   map and the car view move together, at 0.1x to 16x, sample by sample, or
   looping the zoomed part.
 - **Stage map and car view** — the driven path, and the car's travel, roll,
-  pitch, camber and g-g diagram at the cursor.
+  pitch, camber and g-g diagram at the cursor, standing on the slope of the road.
 - **Vehicle analysis** — findings and numbers on dampers, brakes, tyres, body
   attitude, ABS/TC, lockups and jumps, for the part of the run on the charts,
   with a report to save as Markdown or CSV.

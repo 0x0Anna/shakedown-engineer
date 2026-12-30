@@ -1,3 +1,4 @@
+use crate::ground::{Attitude, Ground, Horizon, Steepest};
 use crate::scope::Scope;
 use crate::suspension::camber_change_deg;
 use sde_analysis::{
@@ -65,8 +66,8 @@ pub struct Camber {
     pub source: CamberSource,
 }
 
-/// Estimated from suspension travel; tyre deflection and road slope are not
-/// in it.
+/// The body on its wheels, against the ground. Estimated from suspension
+/// travel; tyre deflection is not in it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
     /// Positive leans to the right (left turn).
@@ -85,6 +86,9 @@ pub struct CarPose {
     pub travel: Option<WheelTravel>,
     pub camber: Option<Camber>,
     pub body: Option<Body>,
+    /// The car against the horizon.
+    pub attitude: Option<Attitude>,
+    pub ground: Option<Ground>,
 }
 
 struct Suspension {
@@ -108,6 +112,7 @@ pub struct Replay {
     suspension: Result<Suspension, AnalysisError>,
     /// Recorded camber, once a game provides it.
     camber: Option<PerCorner<Signal>>,
+    horizon: Horizon,
     geometry: GeometryConfig,
     scope: Option<Scope>,
 }
@@ -126,12 +131,14 @@ impl Replay {
             let to_right = right_factor(&signal, paths.iter().flatten());
             SteeringTrack { signal, to_right }
         });
+        let suspension = Suspension::new(session, &resolver, config);
         Self {
+            horizon: Horizon::new(session, suspension.as_ref().ok().map(|s| &s.attitude)),
             direction: logged_direction(session, (f64::NEG_INFINITY, f64::INFINITY))
                 .filter(|c| fits_travel(c, paths.iter().flatten())),
             camber: resolver.corners(WheelQuantity::Camber).ok(),
             steering,
-            suspension: Suspension::new(session, &resolver, config),
+            suspension,
             geometry: config.geometry.clone(),
             scope: Scope::new(session, &paths.iter().flatten().collect::<Vec<_>>(), config),
             paths,
@@ -185,6 +192,12 @@ impl Replay {
         self.suspension.as_ref().ok().map(|s| s.peak_change_mm)
     }
 
+    /// The steepest ground of the session: room for [`crate::draw`] to leave.
+    #[must_use]
+    pub fn steepest(&self) -> Steepest {
+        self.horizon.steepest()
+    }
+
     /// The car at `time_ms`, placed on the path of range `range`.
     #[must_use]
     pub fn pose(&self, range: usize, time_ms: f64) -> CarPose {
@@ -232,6 +245,8 @@ impl Replay {
                     pitch_deg: at(&s.attitude.pitch_deg)?,
                 })
             }),
+            attitude: self.horizon.car(time_ms),
+            ground: self.horizon.ground(time_ms),
         }
     }
 

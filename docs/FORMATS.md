@@ -132,6 +132,13 @@ Relative to the install root; each path can be overridden.
   from the car's rearward Y axis. RBR logs no camber. These meanings come from other
   programs' descriptions; check them against a capture.
 
+- `roll` and `pitch` are the car's angles against the horizon, in radians without a unit
+  label: roll positive with the left side up, pitch positive nose up. Checked against the
+  collision mesh of stage 434 in three runs of one car: slope and bank of the mesh plus
+  suspension travel explain 99% or more of both.
+- `position` is on the axes of the stage files. On that stage its height was 0.44 m above the
+  mesh (0.40 to 0.48 m for 98% of samples).
+
 ### Car models
 
 `Cars\Cars.ini` gives each slot's `CarName` and `.sgc` model (`FileName`, relative
@@ -170,6 +177,32 @@ S-expressions: 16 sections, 274 entries in the captures.
 - `vecTopMountPosition` has three values. Trailing NUL bytes can occur.
 - Confirmed units: N/m, Pa, Ns/m, Nm, m. Angles and ratios are left without units.
 
+### Stage files
+
+In `Maps\`, as `track-<id>_<weather letter>.<ext>`, some in a folder per stage. Not read by any crate
+yet; worked out from stage 434 and, for `.trk`, 450. Metres, Z up, on the axes of `position`.
+
+Some stages are protected: their `.col` and `.lbs` start with `01 a0 00 00` and are not readable
+(212 of 775 in one install). Leave those alone. `.trk` is plain in all of them.
+
+**`.trk`, the driveline:** `u32` count at 16, then 32 bytes per point from 20: position (3 `f32`),
+tangent (3 `f32`), distance along the stage (`f32`) and one that was always 0. The points are up
+to about 20 m apart.
+
+**`.col`, the ground that cars drive on:** starts with `OC7R`, then `u32` 16. In stage 434:
+
+- Three `u32` at 0xE0 are the offsets of three blocks. How to find them in general is open:
+  older stages have more blocks and another header.
+- Block: two `u32` (tag), `u32` vertex count, `u32` offset of the vertices (20) and `u32` offset of
+  the tree, both from the start of the block. A vertex is 3 `f32`.
+- Tree node, 32 bytes: centre and half size of its box (6 `f32`), `u32` count, `u32` offset from
+  the start of the tree. Count 0, and the root whatever its count, has two child nodes
+  side by side at the offset. Otherwise it is a leaf with that many triangles there.
+- Triangle, 18 bytes: three `u16` vertices, then 12 bytes that look like flags and the materials
+  of each corner. All 274,779 triangles lie inside the box of their leaf.
+
+Stages in `RX_CONTENT\Tracks` use another format, not looked into.
+
 ### Not parsed yet
 
 - **`.rpl`:** checksum at 0, length 4, version 8, driver 12 (16 bytes), map ID 28, car
@@ -193,6 +226,14 @@ From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7
 - Old exports have wrong unit labels: temperatures are K, suspension travel m, slip
   angle rad. Labels are passed through unchanged.
 - `distance_traveled` is present only when the exporter could align it.
+- `roll` and `pitch` are the car's angles against the horizon in radians: roll positive with the
+  *right* side up, the opposite of RBR, and pitch positive nose up.
+- `tyre_contact_point_<wheel>_<axis>` (`tyre_contact_<axis>_<wheel>` in the `.ld`) is on the
+  ground, also below a wheel that is off it. In two recordings the plane through the four points plus
+  suspension travel explains 99.9% of pitch and 99% of roll. All zero before the car is
+  placed and in menus.
+- `tyre_contact_normal_<wheel>_<axis>` is the ground's normal, typically within 1 degree of that
+  plane.
 
 ### Saved setups
 

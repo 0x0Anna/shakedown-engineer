@@ -22,7 +22,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
 | Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
 | Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
-| Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
+| Car pose from logged data, on the slope of the road, 2D views | `sde-viz` | Done; suspension not yet calibrated per car (see "Car on the ground") |
 | Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
 
 ### Fix first
@@ -55,6 +55,8 @@ screen. 5 can wait.
 2. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
+
+"Car on the ground", below, is independent of these; its first step is done.
 
 ### Run comparison
 
@@ -106,6 +108,33 @@ session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
 
 First version: open a second recording, and show both lines, both markers, speed of both over
 distance, and the delta badge. The turning map, the tyre view and the rest follow.
+
+### Car on the ground
+
+Show the car as it lies on the road: slope, camber and height of the ground under each wheel, and
+the road around it. Telemetry is enough for the car itself; stage files only add the surroundings.
+
+1. **Done:** the car's recorded roll and pitch, and the slope and bank of the ground under it.
+   The side and axle views stand on that slope.
+2. **Suspension calibrated per car.** The body leans more than the travel alone gives: 1.3 (pitch)
+   and 1.5 (roll) times in AC Rally, 1.22 in RBR's Fiesta WRC. Tyres and the angle of the struts
+   are the likely reason. Fit the factor from the recording where the ground is measured; for RBR
+   find it in the car's physics files or fit it on a stage with a readable mesh. Take wheelbase
+   and track from AC Rally's contact points, which now use generic ones.
+3. **Lifted wheels.** The drawings put all four wheels on the ground. Where the car's angle to the
+   ground is more than its suspension allows, draw the wheels that are off it (AC Rally: wheel
+   load 0).
+4. **Road from telemetry.** A strip of road from the paths of the wheels, with height, for a 3D view
+   and an elevation profile. Works on every stage, modded and protected ones too.
+5. **RBR ground mesh** from `.col`, read in `sde-rbr`, as a wireframe around the car. Fall back to 4
+   where it is protected. The layout is in `docs/FORMATS.md`.
+6. **AC Rally ground mesh**, as an optional import kept per game build. `acr-extrastages`
+   (MIT or Apache-2.0) documents the format and has a parser. It needs `retoc` and the Oodle library,
+   which must not be shipped. Car models would also need a mappings file made from the running
+   game, so they come last.
+
+Read stage files from the user's install only. Never commit or redistribute them, or meshes made from
+them, and do not try to open protected ones.
 
 ### Upkeep
 
@@ -197,7 +226,8 @@ sde-cli       sde-app                   command line tools, Slint GUI
 ### Car pose
 
 `sde-viz` turns logged channels into a `CarPose`: position, yaw, steer angle, travel
-at four wheels, roll, pitch and camber change. It is geometry, not a physics simulation:
+at four wheels, roll, pitch, camber change, and the ground. It is geometry, not a physics
+simulation. The body on its wheels:
 
 ```
 roll  = atan2((FR + RR)/2 - (FL + RL)/2, track width)   positive leans right
@@ -205,8 +235,12 @@ pitch = atan2((RL + RR)/2 - (FL + FR)/2, wheelbase)     positive is nose up
 ```
 
 Travel is in compression, relative to the car standing still. Roll and pitch are
-estimates: tyre deflection and road slope are not in them, and track width and
-wheelbase are generic until set per car.
+estimates: tyre deflection is not in them, and track width and wheelbase are generic
+until set per car.
+
+Against the horizon, the car's angles are as recorded, with the same signs. The ground is
+the plane through the four tyre contact points in AC Rally. RBR records none, so there it is
+the car's angles less those above.
 
 Camber is used as recorded when a channel has data. No game provides that yet, so it
 is estimated as a change from standing still: travel on a typical strut suspension,
