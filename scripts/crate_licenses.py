@@ -88,8 +88,9 @@ def cargo(*args):
 
 def crates(target):
     """The crates the programs are built from, without those for tests only."""
-    # `cargo metadata` has the details, but also lists optional crates that are not used.
-    data = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", target))
+    # `cargo metadata` has the details, but also lists crates that are not used. Not limited
+    # to the target, as build scripts and macros use crates for the computer they run on.
+    data = json.loads(cargo("metadata", "--format-version", "1"))
     packages = {(p["name"], p["version"]): p for p in data["packages"] if p["source"]}
     programs = [arg for name in PROGRAMS for arg in ("--package", name)]
     tree = cargo(
