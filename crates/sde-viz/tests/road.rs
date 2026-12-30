@@ -105,8 +105,8 @@ fn a_hill_has_its_slope_height_and_climb() {
         assert!(close(s.slope_deg, degrees(0.1), 1e-6), "{s:?}");
         assert!(close(s.bank_deg, 0.0, 1e-6));
         assert!(close(s.height_m, 100.0 + 0.1 * s.x, 1e-6));
-        // Left of a car going east is north.
-        assert!(close(s.left[1], 0.775, 1e-9) && close(s.right[1], -0.775, 1e-9));
+        // Left of a car going east is north. As wide as the contact points.
+        assert!(close(s.left[1], 0.75, 0.005) && close(s.right[1], -0.75, 0.005));
         assert!(close(s.left[2], s.height_m, 1e-9));
     }
 
@@ -328,10 +328,13 @@ fn a_real_drive_has_a_road() {
     let low = heights.iter().copied().fold(f64::INFINITY, f64::min);
     let high = heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     assert!(stations(&road).count() > 100);
+    let car = replay.geometry();
+    let track_m = f64::midpoint(car.front_track_mm, car.rear_track_mm) / 1000.0;
+    assert!(close(track_m, 1.61, 0.02), "{track_m}");
     for s in stations(&road) {
         assert!((low..=high).contains(&s.height_m), "{s:?}");
         assert!(s.slope_deg.abs() < 20.0 && s.bank_deg.abs() < 20.0);
         let width = (s.left[0] - s.right[0]).hypot(s.left[1] - s.right[1]);
-        assert!(close(width, 1.55, 1e-9));
+        assert!(close(width, track_m, 1e-9));
     }
 }
