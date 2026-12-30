@@ -9,7 +9,10 @@ use sde_core::{Channel, KeyChannelMap, Session};
 use sde_gis::Viewport;
 use sde_viz::draw::{self, Axle, Part};
 use sde_viz::scope::ForceSource;
-use sde_viz::{CamberSource, GroundSource, Outline, Replay, Steepest, YawSource};
+use sde_viz::{
+    BodySource, CalibrationSource, CamberSource, CarPose, DimensionsSource, GroundSource, Outline,
+    Replay, Steepest, YawSource,
+};
 
 const RADIUS: f64 = 50.0;
 const LAP_S: f64 = 20.0;
@@ -710,4 +713,360 @@ fn a_real_car_lies_on_its_ground_while_its_wheels_do() {
         standing > 50 && on_one_wheel == 1,
         "{standing} {on_one_wheel}"
     );
+}
+
+fn put(s: &mut Session, name: &str, units: &str, f: impl Fn(f64) -> f64) {
+    s.channels.insert(name.into(), channel(name, units, f));
+}
+
+/// Compression in mm of FL, FR, RL and RR from level: over a rough road, the
+/// wheels move on their own.
+fn bumps(s: f64) -> [f64; 4] {
+    if s <= 2.0 {
+        return [0.0; 4];
+    }
+    let wave = |rate: f64, size: f64| size * (rate * (s - 2.0)).sin();
+    [
+        wave(3.1, 20.0) + wave(0.9, 25.0),
+        wave(3.7, 20.0) - wave(0.9, 25.0),
+        wave(2.3, 15.0) + wave(0.9, 20.0),
+        wave(4.1, 15.0) - wave(0.9, 20.0),
+    ]
+}
+
+const FACTOR: (f64, f64) = (1.5, 1.3);
+const PITCH_OFFSET: f64 = -0.3;
+
+/// [`on_a_slope`] with a car that leans by the factors above for its travel,
+/// and all wheels loaded.
+fn on_a_rough_slope() -> Session {
+    let mut s = on_a_slope();
+    for (i, wheel) in ["FL", "FR", "RL", "RR"].into_iter().enumerate() {
+        let travel = format!("suspension_travel_{wheel}");
+        put(&mut s, &travel, "mm", move |s| 150.0 + bumps(s)[i]);
+        put(&mut s, &format!("wheel_load_{wheel}"), "N", |_| 3000.0);
+    }
+    // The contact points are this far apart along the slope.
+    let track = 1500.0 * BANK.hypot(1.0);
+    let wheelbase = 2500.0 * UPHILL.hypot(1.0);
+    put(&mut s, "roll", "rad", move |s| {
+        let [fl, fr, rl, rr] = bumps(s);
+        let lean = (((fr - fl).atan2(track)) + (rr - rl).atan2(track)) / 2.0;
+        -BANK.atan() - FACTOR.0 * lean
+    });
+    put(&mut s, "pitch", "rad", move |s| {
+        let [fl, fr, rl, rr] = bumps(s);
+        let lean = ((rl + rr - fl - fr) / 2.0).atan2(wheelbase);
+        UPHILL.atan() + FACTOR.1 * lean + PITCH_OFFSET.to_radians()
+    });
+    s
+}
+
+#[test]
+fn the_lean_for_some_travel_is_fitted_where_the_ground_is_measured() {
+    // One roll for both axles, so that their lines are exact as well.
+    let mut s = on_a_rough_slope();
+    for (rear, front) in [("RL", "FL"), ("RR", "FR")] {
+        let mut c = s.channels[&format!("suspension_travel_{front}")].clone();
+        c.name = format!("suspension_travel_{rear}");
+        // Another heave, for some pitch.
+        for (t, v) in c.timecodes.iter().zip(&mut c.values) {
+            *v += (bumps(t / 1000.0)[2] - bumps(t / 1000.0)[3]) / 4.0;
+        }
+        s.channels.insert(c.name.clone(), c);
+    }
+    let (track, wheelbase) = (1500.0 * BANK.hypot(1.0), 2500.0 * UPHILL.hypot(1.0));
+    put(&mut s, "roll", "rad", move |s| {
+        let [fl, fr, ..] = bumps(s);
+        -BANK.atan() - FACTOR.0 * (fr - fl).atan2(track)
+    });
+    put(&mut s, "pitch", "rad", move |s| {
+        let [_, _, rl, rr] = bumps(s);
+        let lean = ((rl - rr) / 4.0).atan2(wheelbase);
+        UPHILL.atan() + FACTOR.1 * lean + PITCH_OFFSET.to_radians()
+    });
+    let r = replay(&s);
+    assert_eq!(r.dimensions(), DimensionsSource::ContactPoints);
+    assert!((r.geometry().front_track_mm - track).abs() < 0.1);
+    assert!((r.geometry().wheelbase_mm - wheelbase).abs() < 0.1);
+    let fit = r.calibration().unwrap();
+    assert_eq!(fit.source, CalibrationSource::ContactPoints);
+    for (line, factor, offset) in [
+        (fit.front_roll, FACTOR.0, 0.0),
+        (fit.rear_roll, FACTOR.0, 0.0),
+        (fit.pitch, FACTOR.1, PITCH_OFFSET),
+    ] {
+        let line = line.unwrap();
+        assert!((line.factor - factor).abs() < 1e-3, "{fit:?}");
+        assert!((line.offset_deg - offset).abs() < 1e-3, "{fit:?}");
+    }
+
+    let pose = r.pose(0, 7000.0);
+    let (car, ground, body) = (
+        pose.attitude.unwrap(),
+        pose.ground.unwrap(),
+        pose.body.unwrap(),
+    );
+    assert_eq!(body.source, BodySource::Measured);
+    assert!((ground.bank_deg + body.roll_deg - car.roll_deg).abs() < 1e-9);
+    assert!((ground.slope_deg + body.pitch_deg - car.pitch_deg).abs() < 1e-9);
+    assert!(pose.lift.is_none());
+
+    // Where the ground is missing for a moment, the fit takes over.
+    for axis in ["x", "y", "z"] {
+        let name = format!("tyre_contact_point_RR_{axis}");
+        let c = s.channels.get_mut(&name).unwrap();
+        for (t, v) in c.timecodes.iter().zip(&mut c.values) {
+            if (6500.0..7500.0).contains(t) {
+                *v = 0.0;
+            }
+        }
+    }
+    let estimated = replay(&s).pose(0, 7000.0).body.unwrap();
+    assert_eq!(estimated.source, BodySource::Fitted);
+    assert!((estimated.roll_deg - body.roll_deg).abs() < 0.01);
+    assert!((estimated.pitch_deg - body.pitch_deg).abs() < 0.01);
+}
+
+#[test]
+fn a_fit_without_enough_to_go_on_is_refused() {
+    assert!(replay(&on_a_rough_slope()).calibration().is_some());
+
+    let mut unloaded = on_a_rough_slope();
+    unloaded.channels.remove("wheel_load_RR");
+    let mut lifted = on_a_rough_slope();
+    put(&mut lifted, "wheel_load_RR", "N", |s| {
+        if s > 3.0 {
+            100.0
+        } else {
+            3000.0
+        }
+    });
+    let mut parked = on_a_rough_slope();
+    put(&mut parked, "speed_kmh", "km/h", |s| {
+        if s > 20.0 {
+            50.0
+        } else {
+            0.1
+        }
+    });
+    let mut unrelated = on_a_rough_slope();
+    put(&mut unrelated, "roll", "rad", |s| 0.05 * (17.0 * s).sin());
+    put(&mut unrelated, "pitch", "rad", |s| 0.05 * (13.0 * s).sin());
+    let mut implausible = on_a_rough_slope();
+    for name in ["roll", "pitch"] {
+        for v in &mut implausible.channels.get_mut(name).unwrap().values {
+            *v *= 5.0;
+        }
+    }
+    // Hardly any movement, as in the plain slope.
+    for s in [
+        on_a_slope(),
+        unloaded,
+        lifted,
+        parked,
+        unrelated,
+        implausible,
+    ] {
+        let r = replay(&s);
+        assert_eq!(r.calibration(), None);
+        // The ground is measured all the same, and with it the body.
+        assert_eq!(r.pose(0, 7000.0).body.unwrap().source, BodySource::Measured);
+    }
+}
+
+#[test]
+fn dimensions_set_by_the_caller_are_kept() {
+    let mut config = AnalysisConfig::default();
+    config.geometry.wheelbase_mm = 2480.0;
+    let r = Replay::new(&on_a_slope(), &[(0.0, 22_000.0)], &config);
+    assert_eq!(r.dimensions(), DimensionsSource::Given);
+    assert_eq!(r.geometry(), &config.geometry);
+    assert_eq!(replay(&run()).dimensions(), DimensionsSource::Generic);
+}
+
+/// [`rbr_run`] over hills and dips, with the car's height and angles following
+/// from the ground below its axles and `factor` times its travel.
+fn rbr_over_hills(factor: f64) -> Session {
+    const HALF_WHEELBASE: f64 = 1.275;
+    let mut s = rbr_run();
+    let axles = move |s: f64| {
+        let along = RADIUS * angle(s);
+        let ground = |d: f64| 0.8 * (d / 11.0).sin() + 0.05 * (d / 1.7).sin();
+        let [fl, fr, rl, rr] = bumps(s);
+        let above = |left: f64, right: f64| 0.4 - factor * (left + right) / 2000.0;
+        (
+            ground(along + HALF_WHEELBASE) + above(fl, fr),
+            ground(along - HALF_WHEELBASE) + above(rl, rr),
+        )
+    };
+    for (i, wheel) in ["LF", "RF", "LB", "RB"].into_iter().enumerate() {
+        let name = format!("{wheel}.deflection");
+        put(&mut s, &name, "", move |s| 0.2 - bumps(s)[i] / 1000.0);
+    }
+    put(&mut s, "position.z", "", move |s| {
+        let (front, rear) = axles(s);
+        f64::midpoint(front, rear)
+    });
+    put(&mut s, "pitch", "", move |s| {
+        let (front, rear) = axles(s);
+        ((front - rear) / (2.0 * HALF_WHEELBASE)).asin() + PITCH_OFFSET.to_radians()
+    });
+    // On a road that is level across.
+    put(&mut s, "roll", "", move |s| {
+        let [fl, fr, rl, rr] = bumps(s);
+        factor * ((fr + rr - fl - rl) / 2.0).atan2(1550.0)
+    });
+    s
+}
+
+#[test]
+fn rbr_shows_its_lean_by_driving_over_the_same_ground_twice() {
+    for factor in [1.0, 1.22, 1.4] {
+        let s = rbr_over_hills(factor);
+        let r = replay(&s);
+        let fit = r.calibration().unwrap();
+        assert_eq!(fit.source, CalibrationSource::WheelsInLine);
+        let pitch = fit.pitch.unwrap();
+        assert!((pitch.factor - factor).abs() < 0.02, "{factor}: {fit:?}");
+        assert!((pitch.offset_deg - PITCH_OFFSET).abs() < 0.02, "{fit:?}");
+        assert_eq!(fit.front_roll.unwrap().factor, pitch.factor);
+        for t in [5000.0, 9000.0, 14_000.0] {
+            let pose = r.pose(0, t);
+            let ground = pose.ground.unwrap();
+            assert_eq!(ground.source, GroundSource::Suspension);
+            assert_eq!(pose.body.unwrap().source, BodySource::Fitted);
+            assert!(ground.bank_deg.abs() < 0.05, "{factor} {t}: {ground:?}");
+            // Its ground comes from its angles, so a wheel cannot be off it.
+            assert!(pose.lift.is_none());
+        }
+    }
+    // With the height of another car there is nothing in common.
+    let mut s = rbr_over_hills(1.22);
+    put(&mut s, "position.z", "", |s| 100.0 + 0.3 * (5.0 * s).sin());
+    let r = replay(&s);
+    assert_eq!(r.calibration(), None);
+    assert_eq!(r.pose(0, 9000.0).body.unwrap().source, BodySource::Travel);
+}
+
+fn all_views(r: &Replay, pose: &CarPose) -> [draw::Drawing; 3] {
+    let (g, outline) = (r.geometry(), Outline::generic(r.geometry()));
+    [
+        draw::side(pose, g, &outline, r.steepest()).unwrap(),
+        draw::axle(pose, g, &outline, Axle::Front, r.steepest()).unwrap(),
+        draw::axle(pose, g, &outline, Axle::Rear, r.steepest()).unwrap(),
+    ]
+}
+
+/// How high the lowest point of `points` is above the drawn ground.
+fn above_ground(drawing: &draw::Drawing, points: &[(f64, f64)]) -> f64 {
+    let line = part(drawing, Part::Ground);
+    let (dx, dy) = (line[1].0 - line[0].0, line[1].1 - line[0].1);
+    points
+        .iter()
+        .map(|p| (dy * (p.0 - line[0].0) - dx * (p.1 - line[0].1)) / dx.hypot(dy))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// A real moment at 96 km/h, in `sde-acr`'s excerpt: only the front right
+/// wheel has load, and the car rolls 30 degrees above level ground.
+#[test]
+fn a_real_car_on_one_wheel_is_drawn_that_way() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../sde-formats/acr/tests/fixtures/acr_0_7_sweden_rally2_excerpt.csv");
+    let s = Session::load(&path).unwrap();
+    let r = Replay::new(&s, &[s.default_range()], &AnalysisConfig::default());
+    assert_eq!(r.dimensions(), DimensionsSource::ContactPoints);
+    assert!((r.geometry().wheelbase_mm - 2550.0).abs() < 20.0);
+    let loads = ["FL", "FR", "RL", "RR"].map(|w| &s.channels[&format!("wheel_load_{w}")]);
+    let i = (0..loads[0].values.len())
+        .find(|&i| loads.iter().filter(|l| l.values[i] > 0.0).count() == 1)
+        .unwrap();
+    let time = loads[0].timecodes[i];
+    let pose = r.pose(0, time);
+    let lift = pose.lift.unwrap();
+    let [fl, fr, rl, rr] = lift.height_mm.0;
+    assert_eq!(fr, 0.0, "{lift:?}");
+    assert!((700.0..900.0).contains(&fl) && rl > fl && (50.0..300.0).contains(&rr));
+
+    let [side, front, rear] = all_views(&r, &pose);
+    let wheels = part(&front, Part::Wheel);
+    // Left wheel first. Both views show how high the lower wheel hangs.
+    let (left, right) = wheels.split_at(5);
+    assert!((above_ground(&front, left) - fl).abs() < 60.0);
+    // Its camber puts its edge a little below, as on level ground.
+    assert!(above_ground(&front, right).abs() < 25.0);
+    let wheels = part(&rear, Part::Wheel);
+    assert!((above_ground(&rear, &wheels[..5]) - rl).abs() < 60.0);
+    assert!((above_ground(&rear, &wheels[5..]) - rr).abs() < 60.0);
+    // From the side, the rear wheels are the upper ones.
+    let wheels = part(&side, Part::Wheel);
+    let (back, nose) = wheels.split_at(61);
+    assert!((above_ground(&side, back) - rr).abs() < 10.0);
+    assert!(above_ground(&side, nose).abs() < 10.0);
+
+    // Nothing jumps on the way there and back, and nothing leaves the page.
+    let mut last: Option<Vec<(f64, f64)>> = None;
+    let mut lifted = 0;
+    for step in -600..600 {
+        let pose = r.pose(0, time + f64::from(step));
+        lifted += i32::from(pose.lift.is_some());
+        let mut all = Vec::new();
+        for drawing in all_views(&r, &pose) {
+            assert!(above_ground(&drawing, &part(&drawing, Part::Body)) > 29.0);
+            all.push((drawing.width, drawing.height));
+            for shape in &drawing.shapes {
+                for (x, y) in points(&shape.commands) {
+                    assert!((-0.01..=drawing.width + 0.01).contains(&x));
+                    assert!((-0.01..=drawing.height + 0.01).contains(&y));
+                    all.push((x, y));
+                }
+            }
+        }
+        if let Some(last) = last.replace(all.clone()) {
+            let moved = |(a, b): (&(f64, f64), &(f64, f64))| (a.0 - b.0).hypot(a.1 - b.1);
+            let most = all.iter().zip(&last).map(moved).fold(0.0, f64::max);
+            assert!(most < 10.0, "{step}: {most} mm");
+        }
+    }
+    assert!(lifted > 0 && lifted < 1200, "{lifted}");
+}
+
+#[test]
+fn wheels_with_load_are_never_drawn_off_the_ground() {
+    let mut s = on_a_rough_slope();
+    let r = replay(&s);
+    assert!((0..200).all(|i| r.pose(0, f64::from(i) * 100.0).lift.is_none()));
+    // Now the left side comes up by 10 degrees, and its load goes.
+    let up = |s: f64| (12.0..13.0).contains(&s);
+    let c = s.channels.get_mut("roll").unwrap();
+    for (t, v) in c.timecodes.iter().zip(&mut c.values) {
+        if up(t / 1000.0) {
+            *v -= 10f64.to_radians();
+        }
+    }
+    let r = replay(&s);
+    assert!(r.pose(0, 12_500.0).lift.is_none(), "still loaded");
+    for wheel in ["FL", "RL"] {
+        put(&mut s, &format!("wheel_load_{wheel}"), "N", move |s| {
+            if up(s) {
+                0.0
+            } else {
+                3000.0
+            }
+        });
+    }
+    let r = replay(&s);
+    let pose = r.pose(0, 12_500.0);
+    let [fl, fr, rl, rr] = pose.lift.unwrap().height_mm.0;
+    let height = r.geometry().front_track_mm * 10f64.to_radians().sin();
+    // The axles share one roll but not their travel, which costs some.
+    assert!((f64::midpoint(fl, rl) - height).abs() < 40.0, "{fl} {rl}");
+    assert!(fr == 0.0 && rr < 40.0, "{fr} {rr}");
+    let [side, front, _] = all_views(&r, &pose);
+    let wheels = part(&front, Part::Wheel);
+    assert!((above_ground(&front, &wheels[..5]) - fl).abs() < 60.0);
+    // Seen from its right, the car stands on both axles.
+    assert!(above_ground(&side, &part(&side, Part::Wheel)).abs() < 10.0);
+    assert!(r.pose(0, 14_000.0).lift.is_none());
 }

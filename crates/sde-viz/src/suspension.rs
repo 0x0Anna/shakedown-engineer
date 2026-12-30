@@ -5,7 +5,7 @@
 //! wheels: a lower arm pivoting on the body, and a strut fixed to the wheel
 //! carrier whose top is fixed to the body. As the wheel moves up, the arm swings and the strut leans.
 
-use sde_analysis::{GeometryConfig, PerCorner};
+use sde_analysis::PerCorner;
 
 /// Ball joint at the outer end of the lower arm, inboard of the wheel's
 /// middle and above the ground, in mm with the car level.
@@ -35,23 +35,22 @@ fn camber_to_body_deg(compression_mm: f64) -> f64 {
 }
 
 /// Camber against the road, as a change from level in degrees, for travel
-/// changes in mm. The body's lean at each axle, seen from the line through
-/// that axle's wheels, adds to the strut's own movement.
+/// changes in mm. The body's roll in degrees at the front and rear axle, seen
+/// from the line through that axle's wheels, adds to the strut's own movement.
 pub(crate) fn camber_change_deg(
     change_mm: &PerCorner<f64>,
-    geometry: &GeometryConfig,
+    [front_roll, rear_roll]: [f64; 2],
 ) -> PerCorner<f64> {
-    let axle = |left: f64, right: f64, track: f64| {
+    let axle = |left: f64, right: f64, lean: f64| {
         // Positive leans right, which tips the right wheel's top outwards.
-        let lean = (right - left).atan2(track).to_degrees();
         (
             camber_to_body_deg(left) - lean,
             camber_to_body_deg(right) + lean,
         )
     };
     let [fl, fr, rl, rr] = change_mm.0;
-    let front = axle(fl, fr, geometry.front_track_mm);
-    let rear = axle(rl, rr, geometry.rear_track_mm);
+    let front = axle(fl, fr, front_roll);
+    let rear = axle(rl, rr, rear_roll);
     PerCorner([front.0, front.1, rear.0, rear.1])
 }
 
@@ -72,15 +71,14 @@ mod tests {
 
     #[test]
     fn leaning_tips_the_outer_wheel_out_and_both_sides_mirror() {
-        let g = GeometryConfig::default();
-        let left_turn = camber_change_deg(&PerCorner([-30.0, 30.0, 0.0, 0.0]), &g);
-        let right_turn = camber_change_deg(&PerCorner([30.0, -30.0, 0.0, 0.0]), &g);
+        let left_turn = camber_change_deg(&PerCorner([-30.0, 30.0, 0.0, 0.0]), [2.2, 0.0]);
+        let right_turn = camber_change_deg(&PerCorner([30.0, -30.0, 0.0, 0.0]), [-2.2, 0.0]);
         let [fl, fr, rl, rr] = left_turn.0;
         assert!(fr > 0.0 && fl < 0.0, "{left_turn:?}");
         assert!(rl.abs() < 1e-12 && rr.abs() < 1e-12);
         assert!((fr - right_turn.0[0]).abs() < 1e-12);
         // Pure heave: the same on both sides.
-        let heave = camber_change_deg(&PerCorner([40.0; 4]), &g);
+        let heave = camber_change_deg(&PerCorner([40.0; 4]), [0.0; 2]);
         assert!(heave
             .0
             .iter()

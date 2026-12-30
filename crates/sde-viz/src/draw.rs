@@ -4,11 +4,13 @@
 //! degrees at most, so the side and axle views show them up to
 //! [`EXAGGERATION`] times larger; say so next to the drawing. Suspension
 //! travel is to scale: enlarged, a compressed car would sink into the ground.
-//! So is the slope of the ground, on which the whole car is turned.
+//! So is the slope of the ground, on which the whole car is turned, and so are
+//! wheels that are off it, on a car tipped up by its real angle.
 
 use sde_analysis::{Corner, GeometryConfig, PerCorner};
 use sde_gis::{svg_path_commands, Viewport};
 
+use crate::ground::wrapped;
 use crate::suspension::{ARM_PIVOT, BALL_JOINT, STRUT_TOP};
 use crate::{CarPose, Outline, Steepest};
 
@@ -92,6 +94,59 @@ impl Sketch {
             height: self.height,
             shapes: self.parts.into_iter().map(shape).collect(),
         }
+    }
+
+    /// The car tipped clockwise above the ground and lifted by `up_mm`, or as
+    /// far as it takes to stay above the ground. The page grows by what the
+    /// car needs beyond the room it had, which is nothing at first, so that it
+    /// changes scale only gradually.
+    fn tipped(&mut self, clockwise_deg: f64, up_mm: f64) {
+        if clockwise_deg == 0.0 && up_mm == 0.0 {
+            return;
+        }
+        /// Left, top, right and bottom of some lines.
+        fn extent<'a>(lines: impl Iterator<Item = &'a Points>) -> [f64; 4] {
+            const NOTHING: [f64; 4] = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            lines.flatten().fold(NOTHING, |[l, t, r, b], &(x, y)| {
+                [l.min(x), t.min(y), r.max(x), b.max(y)]
+            })
+        }
+        self.parts.retain(|(part, _)| *part != Part::Ground);
+        let lines = |wanted: Option<Part>, parts: &[(Part, Vec<Points>)]| {
+            let parts = parts
+                .iter()
+                .filter(|(part, _)| wanted.is_none_or(|p| p == *part));
+            extent(parts.flat_map(|(_, lines)| lines))
+        };
+        let before = lines(None, &self.parts);
+        // A wheel with camber stands with its edge a little below the ground.
+        let wheels_low = lines(Some(Part::Wheel), &self.parts)[3].max(GROUND_MM);
+        let middle = self.width / 2.0;
+        for line in self.parts.iter_mut().flat_map(|(_, lines)| lines) {
+            let points = std::mem::take(line);
+            *line = turned(points, middle, GROUND_MM, clockwise_deg.to_radians());
+        }
+        let sunk = (lines(Some(Part::Wheel), &self.parts)[3] - wheels_low)
+            .max(lines(Some(Part::Body), &self.parts)[3] - (GROUND_MM - CLEARANCE_MM))
+            .max(0.0);
+        let up = sunk + up_mm;
+        let after = lines(None, &self.parts);
+        let left = (before[0] - after[0]).max(0.0);
+        let top = (before[1] - (after[1] - up)).max(0.0);
+        let right = (after[2] - before[2]).max(0.0);
+        for (x, y) in self.parts.iter_mut().flat_map(|(_, lines)| lines).flatten() {
+            (*x, *y) = (*x + left, *y + top - up);
+        }
+        self.width += left + right;
+        self.height += top;
+        let ground = GROUND_MM + top;
+        let line = vec![(0.0, ground), (self.width, ground)];
+        self.parts.insert(0, (Part::Ground, vec![line]));
     }
 
     /// Turned clockwise about its middle, on a page with room to turn it up to
@@ -245,19 +300,24 @@ fn strut(a: (f64, f64), b: (f64, f64)) -> Points {
     points
 }
 
-/// Where a point of the body goes when it stands on two wheels with the
-/// given compression in mm. It sinks by their average, to scale, and leans by
-/// their difference, enlarged as far as `outline` stays above the ground.
-/// A straight line through both wheels keeps it rigid. Takes `(x, height)`
-/// when level, as `outline` is given, and gives screen coordinates.
+/// Where a point of the body goes when it stands on two wheels, `sunk` mm
+/// below level and leaning by `lean_deg` towards the second wheel. It sinks to
+/// scale, and leans enlarged as far as `outline` stays above the ground. A
+/// straight line through both wheels keeps it rigid. Takes `(x, height)` when
+/// level, as `outline` is given, and gives screen coordinates.
 fn body_on(
     wheels: [f64; 2],
-    compression: [f64; 2],
+    sunk: f64,
+    lean_deg: f64,
     outline: &[(f64, f64)],
 ) -> impl Fn((f64, f64)) -> (f64, f64) {
+    /// Not reached by a car on its wheels, however they are sprung.
+    const MOST_LEAN_DEG: f64 = 45.0;
     let middle = mean(wheels[0], wheels[1]);
-    let sunk = mean(compression[0], compression[1]);
-    let slope = (compression[1] - compression[0]) / (wheels[1] - wheels[0]);
+    let slope = lean_deg
+        .clamp(-MOST_LEAN_DEG, MOST_LEAN_DEG)
+        .to_radians()
+        .tan();
     let lean = outline
         .iter()
         .map(|&(x, height)| (height - sunk - CLEARANCE_MM, slope * (x - middle)))
@@ -281,8 +341,9 @@ fn mean(a: f64, b: f64) -> f64 {
 }
 
 /// From the car's right, nose to the right: pitch, dive and squat. Each axle
-/// is the average of its two wheels. The car stands on the slope of the
-/// ground, if known. `None` without suspension travel.
+/// sinks by the average of its two wheels, and is off the ground if both are.
+/// The car stands on the slope of the ground, if known. `None` without
+/// suspension travel.
 #[must_use]
 pub fn side(
     pose: &CarPose,
@@ -291,6 +352,8 @@ pub fn side(
     steepest: Steepest,
 ) -> Option<Drawing> {
     let PerCorner([fl, fr, rl, rr]) = pose.travel?.change_mm;
+    let tipped_up = pose.lift.map_or(0.0, |l| l.pitch_deg);
+    let nose_down = tipped_up - pose.body?.pitch_deg;
     let (tail, nose) = outline.side.extent();
     let rear = MARGIN_MM - tail;
     let front = rear + geometry.wheelbase_mm;
@@ -299,7 +362,8 @@ pub fn side(
         lines.iter().map(line).collect()
     };
     let body = on_page(&outline.side.body);
-    let place = body_on([rear, front], [mean(rl, rr), mean(fl, fr)], &body.concat());
+    let sunk = mean(mean(rl, rr), mean(fl, fr));
+    let place = body_on([rear, front], sunk, nose_down, &body.concat());
     let placed = |lines: Vec<Points>| -> Vec<Points> {
         let line = |l: Points| closed(l.into_iter().map(&place).collect());
         lines.into_iter().map(line).collect()
@@ -317,7 +381,8 @@ pub fn side(
     );
     let struts = [rear, front].map(|x| strut((x, hub), place((x, STRUT_TOP.1 + 60.0))));
     drawing.add(Part::Strut, &struts);
-    // The nose is on the right, so uphill is counter-clockwise.
+    // The nose is on the right, so nose up and uphill are counter-clockwise.
+    drawing.tipped(-tipped_up, 0.0);
     let uphill = pose.ground.map_or(0.0, |g| g.slope_deg);
     Some(drawing.turned(-uphill, steepest.slope_deg))
 }
@@ -330,8 +395,8 @@ pub enum Axle {
 
 /// One axle from behind: travel of both its wheels, the body's lean above
 /// them, and camber. The suspension is the generic one camber is estimated
-/// on. The car stands on the bank of the ground, if known. `None` without
-/// suspension travel.
+/// on. The car stands on the bank of the ground below this axle, if known, with the wheels
+/// that are off it at their height. `None` without suspension travel.
 #[must_use]
 pub fn axle(
     pose: &CarPose,
@@ -340,15 +405,30 @@ pub fn axle(
     axle: Axle,
     steepest: Steepest,
 ) -> Option<Drawing> {
-    let travel = pose.travel?;
-    let (left, right, track) = match axle {
+    let (travel, body) = (pose.travel?, pose.body?);
+    let (left, right, track, roll, tipped_up) = match axle {
         Axle::Front => (
             Corner::FrontLeft,
             Corner::FrontRight,
             geometry.front_track_mm,
+            body.front_roll_deg,
+            pose.lift.map_or(0.0, |l| l.front_roll_deg),
         ),
-        Axle::Rear => (Corner::RearLeft, Corner::RearRight, geometry.rear_track_mm),
+        Axle::Rear => (
+            Corner::RearLeft,
+            Corner::RearRight,
+            geometry.rear_track_mm,
+            body.rear_roll_deg,
+            pose.lift.map_or(0.0, |l| l.rear_roll_deg),
+        ),
     };
+    // Each axle has its own bank, so that the body leans alike in both views.
+    let bank = pose
+        .ground
+        .map_or(0.0, |g| g.bank_deg + wrapped(body.roll_deg - roll));
+    let lower_wheel = pose
+        .lift
+        .map_or(0.0, |l| l.height_mm.get(left).min(*l.height_mm.get(right)));
     let middle = MARGIN_MM + 250.0 + track / 2.0;
     let wheels = [middle - track / 2.0, middle + track / 2.0];
     let compression = [left, right].map(|c| *travel.change_mm.get(c));
@@ -358,7 +438,8 @@ pub fn axle(
         lines.iter().map(line).collect()
     };
     let body = on_page(&outline.back.body);
-    let place = body_on(wheels, compression, &body.concat());
+    let sunk = mean(compression[0], compression[1]);
+    let place = body_on(wheels, sunk, wrapped(roll - tipped_up), &body.concat());
     let placed = |lines: Vec<Points>| -> Vec<Points> {
         let line = |l: Points| closed(l.into_iter().map(&place).collect());
         lines.into_iter().map(line).collect()
@@ -400,7 +481,7 @@ pub fn axle(
     let struts = sides.map(|(i, outward)| strut(joints[i], on_body(i, outward, STRUT_TOP)));
     drawing.add(Part::Strut, &struts);
     // Left is left, so higher on the left is clockwise.
-    let bank = pose.ground.map_or(0.0, |g| g.bank_deg);
+    drawing.tipped(tipped_up, lower_wheel);
     Some(drawing.turned(bank, steepest.bank_deg))
 }
 
