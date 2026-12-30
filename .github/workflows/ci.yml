@@ -33,6 +33,17 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all -- --check
 
+  # The release workflow puts these texts in the archives. Run here as well, so that a
+  # crate with a licence nobody has looked at shows up before a release is tagged.
+  licences:
+    name: crate licences
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 scripts/crate_licenses.py linux.txt --target x86_64-unknown-linux-gnu
+      - run: python3 scripts/crate_licenses.py windows.txt --target x86_64-pc-windows-msvc
+
   # One job per OS, so that dependencies are fetched, restored and cached once. There is
   # no separate `cargo build`: the tests compile and link every crate, clippy checks the
   # ordinary binaries, and the nightly and release workflows link them.

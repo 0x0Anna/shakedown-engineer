@@ -152,7 +152,6 @@ them, and do not try to open protected ones.
   30 crates for AVIF.
 - Put `diff_setups`, `compare_runs` and `track_map` in the release archives, which now
   hold only `sde-app` and `dump_channels`.
-- Put the licence texts of the Rust crates in the release archives, for example with `cargo-about`.
 - Run the tests on real setup files in CI with synthetic ones (see "House rules").
 
 ### Later

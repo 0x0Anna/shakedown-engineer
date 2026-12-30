@@ -36,6 +36,9 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
+CI also checks the licences of new dependencies with `scripts/crate_licenses.py`. If it refuses
+one, make sure that its terms can be met before adding it to the script's list.
+
 `--locked` fails if `Cargo.lock` does not match the `Cargo.toml` files. After changing a
 dependency, run `cargo check` once without it and commit the updated `Cargo.lock`.
 

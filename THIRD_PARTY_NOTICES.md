@@ -1,8 +1,8 @@
 # Third-party notices
 
 Shakedown Engineer is under the [MIT License](./LICENSE). This file covers the work of others
-that its source code builds on. It does not list the Rust crates it is compiled with; those are
-in `Cargo.lock`, each under its own licence.
+that its source code builds on. The licences of the Rust crates it is compiled with are in
+`RUST_CRATE_LICENSES.txt` in the release archives, written by `scripts/crate_licenses.py`.
 
 ## Code ported from other projects
 
@@ -84,3 +84,7 @@ No code of these is in this repository.
 
 The app is made with [Slint](https://slint.dev), used under its Royalty-free Desktop, Mobile, and
 Web Applications License 2.0.
+
+On Linux, Slint's window library `winit` contains code generated from KDE's window blur protocol
+(`blur.xml` in the crate `wayland-protocols-plasma`), which is under LGPL-2.1-or-later. The full source
+of this app is public, so it can be rebuilt with a changed version.

@@ -47,6 +47,8 @@ jobs:
           Copy-Item README.md $staging/
           Copy-Item LICENSE $staging/
           Copy-Item THIRD_PARTY_NOTICES.md $staging/
+          python scripts/crate_licenses.py $staging/RUST_CRATE_LICENSES.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path $staging/* -DestinationPath "$staging.zip"
 
       - name: Package binaries (Linux)
@@ -59,6 +61,7 @@ jobs:
           cp README.md "$staging/"
           cp LICENSE "$staging/"
           cp THIRD_PARTY_NOTICES.md "$staging/"
+          python3 scripts/crate_licenses.py "$staging/RUST_CRATE_LICENSES.txt"
           tar czf "$staging.tar.gz" "$staging"
 
       - name: Upload artifact
