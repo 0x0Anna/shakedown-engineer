@@ -8,7 +8,8 @@ description = "Setup assistant: asks a language model about a run and its setup,
 [dependencies]
 sde-analysis = { path = "../sde-analysis" }
 sde-setup = { path = "../sde-setup" }
-anthropic = { version = "0.5", features = ["schemars"] }
+# Without its default `managed-agents`, which is unused here and slow to compile.
+anthropic = { version = "0.5", default-features = false, features = ["log", "rustls", "schemars"] }
 async-openai = { version = "0.43", default-features = false, features = ["rustls", "byot", "responses", "chat-completion", "model"] }
 reqwest = { version = "0.13", default-features = false }
 schemars = "1"
@@ -18,4 +19,4 @@ tokio = { version = "1", features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
 sde-core = { path = "../sde-core" }
-anthropic = { version = "0.5", features = ["test-util"] }
+anthropic = { version = "0.5", default-features = false, features = ["test-util"] }

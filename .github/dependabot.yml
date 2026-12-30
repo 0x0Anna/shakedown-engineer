@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
+    # One PR for all patch updates: one CI run, and no conflicts in Cargo.lock between
+    # them. Minor updates come one by one, since for a 0.x crate they can be breaking.
+    groups:
+      cargo-patch:
+        update-types: ["patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
