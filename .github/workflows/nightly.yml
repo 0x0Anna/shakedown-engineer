@@ -1,9 +1,9 @@
 name: Nightly
 
 # Build+test on current stable and nightly Rust, so that a new toolchain or runner image
-# that breaks the build shows up early. Runs for release tags, and once a day if main has
-# a commit this workflow has not tested yet. No fmt/clippy gate; failures are visible in
-# the Actions tab.
+# that breaks the build shows up early. Runs for release tags, every Monday, and on other
+# days if main has a commit this workflow has not tested yet. No fmt/clippy gate; failures
+# are visible in the Actions tab.
 
 on:
   schedule:
@@ -22,7 +22,7 @@ env:
 
 jobs:
   changes:
-    name: new commits?
+    name: anything to test?
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.check.outputs.run }}
@@ -33,7 +33,8 @@ jobs:
           RUNS: repos/${{ github.repository }}/actions/workflows/nightly.yml/runs
         run: |
           tested=0
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+          # On Mondays test in any case: the toolchain changes also when main does not.
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" != 1 ]; then
             # If the lookup fails, test anyway.
             tested=$(gh api "$RUNS?head_sha=$GITHUB_SHA&status=completed" --jq \
               '[.workflow_runs[] | select(.conclusion == "success" or .conclusion == "failure")] | length') || tested=0

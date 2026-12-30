@@ -28,9 +28,12 @@ change.
 CI runs these on Windows and Linux; all must be clean:
 
 ```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
+
+`--locked` fails if `Cargo.lock` does not match the `Cargo.toml` files. After changing a
+dependency, run `cargo check` once without it and commit the updated `Cargo.lock`.
 
 This project follows the [Code of Conduct](./CODE_OF_CONDUCT.md).
