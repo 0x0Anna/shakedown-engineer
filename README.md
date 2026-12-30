@@ -11,7 +11,7 @@ also work for circuit data.
 See [`PROJECT_PLAN.md`](./PROJECT_PLAN.md) for scope, status and
 architecture, and [`docs/FORMATS.md`](./docs/FORMATS.md) for file layouts.
 
-![sde-app: charts, stage map, car view and setup of a Richard Burns Rally run](./content/screenshot.png)
+![sde-app: charts, stage map, elevation, and the car on the road of a Richard Burns Rally stage](./content/screenshot.png)
 
 ## Status
 
