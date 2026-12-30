@@ -29,8 +29,8 @@
 //! turn it to suit with [`Viewport::fit_turned`] and
 //! [`TrackPath::overall_direction`].
 //!
-//! RBR's world is Z-up and right-handed, so X goes across and Y up. Its axes and
-//! `yaw` come from other programs' descriptions, not from a capture checked here.
+//! RBR's world is Z-up and right-handed, so X goes across and Y up. Its `yaw`
+//! was checked against the direction driven on two real runs.
 //!
 //! # Distance
 //!

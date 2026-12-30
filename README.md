@@ -4,9 +4,7 @@ A rally race engineer's tool for developing vehicle setups per stage, surface an
 condition, backed by telemetry and driver feedback. Supports Richard Burns Rally and
 Assetto Corsa Rally; Dirt Rally and EA WRC are planned.
 
-Telemetry parsing and the session model (`sde-formats`, `sde-core`) began as a Rust
-port of [TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) and
-also work for circuit data.
+The charts, laps and lap comparison also work for circuit data.
 
 See [`PROJECT_PLAN.md`](./PROJECT_PLAN.md) for scope, status and
 architecture, and [`docs/FORMATS.md`](./docs/FORMATS.md) for file layouts.
@@ -35,8 +33,9 @@ Working in the app:
   pitch, camber and g-g diagram at the cursor, standing on the slope of the road,
   with an elevation profile.
 - **Car on the road** — the car in 3D with the path it drove in magenta, and the
-  stage's own ground around it: the road in grey, the rest in green. RBR's is read from the install, except for stages whose authors
-  protected them. AC Rally's is read from the game once per version, and needs
+  stage's own ground around it: the road in grey, the rest in green. RBR's is read
+  from the install, except for stages whose authors protected them. AC Rally's is
+  read from the game once per version, and needs
   [retoc](https://github.com/trumank/retoc) and the Oodle library
   (`oo2core_9_win64.dll`) together in `%LOCALAPPDATA%\Programs\retoc`.
 - **Vehicle analysis** — findings and numbers on dampers, brakes, tyres, body
@@ -96,8 +95,8 @@ goes.
   ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
   ```
 
-  It needs 30-day data retention, so it does not work for an organization with
-  zero data retention.
+  The model needs 30-day data retention, unless your organization is eligible to use
+  it with zero data retention.
 - **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
   is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`
   (on Linux, `~/.config/sde-app/assistant.txt`).
@@ -135,14 +134,14 @@ crates/
 ├── sde-formats/motec/   # MoTeC .ld binary parser (binrw-based) + .ldx sidecar, UI-free
 ├── sde-formats/ibt/     # iRacing .ibt parser
 ├── sde-formats/shtep/   # SimHub telemetry export parser
-├── sde-formats/acr/     # AC Rally: acr_telemetry's CSV export + the game's saved setups (.sav)
-├── sde-formats/rbr/     # RBR/RSF companion files: install paths, replay .ini, .lsp setups
+├── sde-formats/acr/     # AC Rally: acr_telemetry's CSV export, saved setups (.sav), stage ground
+├── sde-formats/rbr/     # RBR/RSF files: install paths, replay .ini, .lsp setups, car models, stage ground
 ├── sde-core/            # Session/Channel/Lap data model, wraps sde-formats
 ├── sde-setup/           # Sim-agnostic setup model, diff engine, saving changes, per-sim adapters
 ├── sde-assistant/       # Questions to Claude, OpenAI or a local model, and the setup changes they recommend
 ├── sde-analysis/        # Vehicle analysis and engineer report
-├── sde-gis/             # Track path, corners, map overlays, GeoJSON
-├── sde-viz/             # Car pose from logged channels, and its 2D drawings
+├── sde-gis/             # Track path, corners, map overlays, GeoJSON, stage ground and road
+├── sde-viz/             # Car pose from logged channels, its 2D drawings and the 3D road view
 ├── sde-workbook/        # Setup revisions, runs and driver feedback
 ├── sde-cli/             # `dump_channels`, `diff_setups`, `compare_runs`, `track_map`
 └── sde-app/             # Slint GUI shell — the only crate that depends on Slint
@@ -186,14 +185,17 @@ Sector splits and time delta between two runs, and a run's track as GeoJSON.
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for build/test/lint requirements and workspace
 conventions. This project follows a [Code of Conduct](./CODE_OF_CONDUCT.md).
 
-## Reference repos
+## Credits
 
-Local clones used for format validation and domain modeling (see
-`docs/FORMATS.md`):
+- [TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) by Scott Smith: the
+  MoTeC and iRacing parsers and their lap detection began as a port of it.
+- [itelem](https://github.com/gmartsenkov/itelem) by Georgi Martsenkov, which
+  TrackDataAnalysis's iRacing reader builds on.
+- [acr-extrastages](https://github.com/cherrymcgerry/acr-extrastages), which first documented
+  the layout of AC Rally's stage ground.
+- [acr_telemetry](https://github.com/decnet100/acr_telemetry), which records AC Rally.
+- [ldparser](https://github.com/gotzl/ldparser), used to make and cross-check test files.
 
-- `../TrackDataAnalysis` — the original Python tool this project's telemetry parsing
-  layer ports; primary oracle for the MoTeC LD format (`data/motec.py`, `data/base.py`).
-- `../ldparser` — independent MoTeC LD parser, used for cross-validation and to
-  generate synthetic test fixtures.
-- `../race-engineer` — RBR domain model reference (`docs/data-model-rbr.md`) for the
-  `sde-formats::rbr` / `sde-setup::rbr` setup-file adapters.
+Licences are in [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md).
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)

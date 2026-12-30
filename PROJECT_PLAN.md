@@ -83,7 +83,8 @@ everywhere. The libraries take runs from different sessions already (`sde_core::
     Bright, because dark blue and black look alike. A light outline keeps a black tyre visible on the
     dark background.
   - One color range per game, shared by all runs shown. Show it, and let the user change it. In one
-    run each, RBR's surface went from 55 to 86 °C and AC Rally's core from 4 to 17 °C.
+    run each, RBR's surface went from 55 to 86 °C and AC Rally's core from 4 to 17 °C. In two others
+    the core went from 15 to 60 °C.
   - RBR's pressure is in Pa. `convert()` in `sde-analysis/src/channels.rs` has no case for it and would
     read it as kPa, 1000 times too high. Add it with a test before mapping `LF.pressure`.
 - **Driver strip:** steering, pedals, gear and rpm together beside the map, not only in charts.
@@ -151,6 +152,7 @@ them, and do not try to open protected ones.
   30 crates for AVIF.
 - Put `diff_setups`, `compare_runs` and `track_map` in the release archives, which now
   hold only `sde-app` and `dump_channels`.
+- Put the licence texts of the Rust crates in the release archives, for example with `cargo-about`.
 - Run the tests on real setup files in CI with synthetic ones (see "House rules").
 
 ### Later
@@ -170,7 +172,7 @@ them, and do not try to open protected ones.
 - Pacenote changes for trouble spots: mark where time is lost, or where the car slides or stops, and open
   or adjust the notes there. Work with existing tools: Pacenote Pal for AC Rally, Roadbook and the pacenote
   editor for RBR. Check their file formats and licences first.
-- Circuit logger formats: XRK, VBOX, ADULOG, RUN, MLG.
+- Circuit logger formats: XRK, VBOX, ADULOG, RUN, MLG. TrackDataAnalysis (MIT) has parsers to start from.
 
 ### Out of scope
 

@@ -17,7 +17,10 @@ change.
 
 - Only `sde-app` may depend on Slint. Format crates may not depend on any crate above
   them. See "Modularity" in the plan.
-- Keep parser field names close to TrackDataAnalysis's `Channel`, `Lap` and `LogFile`.
+- Shape a telemetry parser's output like `sde-motec`'s `LdFile` and `LdChannel`, which
+  `sde-core` builds its `Session` from.
+- Credit code or documentation you build on in `THIRD_PARTY_NOTICES.md`, with its licence
+  text if you port code. Check that the licence allows it first.
 - New parsers need a fixture and an integration test; see
   `crates/sde-formats/motec/tests/`. Use synthetic data if real data can't be
   redistributed.

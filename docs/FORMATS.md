@@ -1,11 +1,9 @@
 # Format reference
 
-Layouts and pitfalls confirmed against real files or a reference parser. All
-binary formats are little-endian. Byte offsets are relative to the record.
-
-Reference parser for ported formats:
-[TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) (TDA, MIT).
-[ldparser](https://github.com/gotzl/ldparser) (GPL-3.0) is a cross-check only.
+Layouts and pitfalls. The MoTeC and iRacing layouts come from
+[TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) (MIT) and were then checked
+on real files; most of the rest was worked out from the files themselves. All binary formats are little-endian. Byte offsets are relative to
+the record.
 
 ## MoTeC `.ld`
 
@@ -33,8 +31,9 @@ The file header points to a linked list of channel records.
 
 `value = raw * mul / (scale * 10^dec_pts) + offset`
 
-This is TDA's formula. ldparser's differs when `offset != 0`; do not use it.
-Untested on real data, since every file seen has `offset == 0`.
+Parsers disagree on where the offset goes: this follows TrackDataAnalysis, while
+[ldparser](https://github.com/gotzl/ldparser) adds it before multiplying by `mul`. No real file
+has settled it, since every one seen has `offset == 0`.
 
 A scale of 0 or an impossible `dec_pts` leaves nothing to divide by. Such samples are read as
 missing (NaN) and keep their place.
@@ -78,8 +77,8 @@ order. Read their positions from the header.
 - Unit `%` is stored as 0..1 and multiplied by 100.
 - `Lat`, `Lon` and `Alt` are 0 without a GPS lock; `sde-ibt` filters those samples.
 - Every change of `Lap` is a boundary, including a drop to 0: the counter resets at
-  a rallycross start. This differs from TDA on purpose. The crossing time is
-  computed back from `LapDist` and `Speed`; `LapDist` resets each lap.
+  a rallycross start. The crossing time is computed back from `LapDist` and `Speed`;
+  `LapDist` resets each lap.
 - A Joker lap counts as a normal lap.
 - The YAML can be Latin-1, so non-ASCII names may come out garbled.
 
@@ -133,12 +132,11 @@ Relative to the install root; each path can be overridden.
   `telemetry-NGP-Car_<slot>-<CarName>-Stage_<id>-<date>`.
 - The `.tsv` also has `totalSteps`, `stage`, `car` and `utcSystemTime`, and names
   longer than the 32 characters `.ld` keeps.
-
 - `LF|RF|LB|RB.deflection` is the length of the strut in metres, so it falls in
   compression. `position.x|y|z` is in metres with Z up. `yaw` is in radians, clockwise
-  from the car's rearward Y axis. RBR logs no camber. These meanings come from other
-  programs' descriptions; check them against a capture.
-
+  from the car's rearward Y axis. RBR logs no camber. Checked on two runs of the Mini JCW WRC:
+  `yaw` is within 0.1 degrees (median) of the direction driven, and `strutForce`, negative in
+  compression, falls with `deflection`.
 - `roll` and `pitch` are the car's angles against the horizon, in radians without a unit
   label: roll positive with the left side up, pitch positive nose up. Checked against the
   collision mesh of stage 434 in three runs of one car: slope and bank of the mesh plus
@@ -245,9 +243,10 @@ Stages in `RX_CONTENT\Tracks` use another format, not looked into.
 From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7.
 
 - Axes are Y-up: `g_force_x` lateral, `g_force_y` vertical, `g_force_z` longitudinal.
-- Always zero: damage, tyre wear, tyre zone temperatures, ride height, TC,
-  `abs_in_action`, engine brake, camber. Tyre core temperature stays near ambient.
-  Handbrake is not logged.
+- Always zero: damage, tyre wear, tyre zone temperatures, brake pressure, pad and disc life,
+  ride height, TC, `abs_in_action`, engine brake, camber. Handbrake is not logged.
+- `tyre_core_temp_*` starts at the air temperature and rises slowly: to about 60 °C in two
+  recordings of 4 to 7 minutes, but only to 17 °C in one from Sweden.
 - `abs` is a 0/1 flag. Brake temperature, wheel load and slip, suspension travel
   and tyre forces carry signal.
 - Old exports have wrong unit labels: temperatures are K, suspension travel m, slip

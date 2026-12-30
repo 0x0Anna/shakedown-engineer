@@ -21,7 +21,7 @@
 //! are present but constant zero: `tyre_wear_*`, `tyre_dirty_level_*`,
 //! `tyre_temp_i/m/o_*`, `car_damage_*`, `suspension_damage_*`, `pad_life_*`,
 //! `disc_life_*`, `tc`, `tc_in_action`, `abs_in_action`, `engine_brake`.
-//! `tyre_core_temp_*` stays near ambient, `fuel` is constant, and `abs` is a
+//! `tyre_core_temp_*` rises only slowly, `fuel` is constant, and `abs` is a
 //! 0/1 flag rather than a level. Live data includes pedals, steering, gear,
 //! rpm, speed, velocities, G, orientation, wheel slip/load/pressure,
 //! suspension travel, brake temperature, tyre forces and moments, water, air
