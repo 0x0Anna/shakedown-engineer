@@ -75,6 +75,8 @@ everywhere. The libraries take runs from different sessions already (`sde_core::
   color the ring piece by piece. AC Rally fills only the core temperature, so there the whole circle has
   one color. In one run each, RBR's surface went from 55 to 86 °C and AC Rally's core from 4 to 17 °C,
   so each game needs its own color range. Show the range, and let the user change it.
+  Colors from cold to hot: dark blue, light blue, yellow, orange, red, and black for extreme heat. A
+  light outline keeps a black tyre visible on the dark background.
 - **Driver strip:** steering, pedals, gear and rpm together beside the map, not only in charts.
 - **Charts:** a channel of every run over distance, with a dot per run, and the time delta.
 - **Playback** in two modes: *same time*, which shows the gap on the road, and *same place*, which
