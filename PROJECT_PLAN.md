@@ -24,7 +24,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Track path, corners, overlays, GeoJSON, ground meshes | `sde-gis` | Done; corners and overlays have no screen |
 | Stage ground: RBR `.col` and `.trk`, AC Rally's collision meshes | `sde-formats/rbr`, `sde-formats/acr` | Done; protected RBR stages are left alone, and no modded AC Rally stage has been tried |
 | Car pose from logged data, on the slope of the road, lifted wheels, 2D views, 3D view on the stage's ground, elevation profile | `sde-viz` | Done; what is left is under "Car on the ground" |
-| Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
+| Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map with elevation profile, car view, car on the road in 3D, reading AC Rally's stage ground from the game, RBR replay matching | `sde-app` | Done; known bugs are under "Fix first" |
 
 ### Fix first
 
@@ -129,6 +129,8 @@ Done:
 
 Left, none of it urgent:
 
+- Review the 3D view on more stages of both games. So far it has been checked on few recordings.
+- Gravel beside a gravel road can count as road, as in places on Loutraki.
 - Offer to clear the ground of older AC Rally versions, 1.1 GB each.
 - Lifted wheels in RBR. The log has no contact points, but the mesh is there on readable stages.
 - Check the fitted factor against a mesh for more cars than the Fiesta WRC.
@@ -169,8 +171,6 @@ them, and do not try to open protected ones.
   or adjust the notes there. Work with existing tools: Pacenote Pal for AC Rally, Roadbook and the pacenote
   editor for RBR. Check their file formats and licences first.
 - Circuit logger formats: XRK, VBOX, ADULOG, RUN, MLG.
-- 3D pose replay: `three-d` rendered off-screen to a texture, shown in Slint as an
-  `Image` and synced to the timeline cursor.
 
 ### Out of scope
 
@@ -207,8 +207,8 @@ sde-formats/{motec,ibt,shtep,acr,rbr}   parsers, one crate per format
 sde-core                                session model; wraps the telemetry parsers
 sde-setup                               setup model, diff, saving changes, per-sim adapters
 sde-assistant                           questions to a language model, checked setup changes
-sde-workbook  sde-analysis  sde-gis     setup development, analysis, maps
-sde-viz                                 car pose and its 2D drawings
+sde-workbook  sde-analysis  sde-gis     setup development, analysis, maps and ground
+sde-viz                                 car pose, its 2D drawings and the 3D road view
 sde-cli       sde-app                   command line tools, Slint GUI
 ```
 
