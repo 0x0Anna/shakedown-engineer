@@ -58,8 +58,8 @@ pub struct ShtepFile {
     pub channels: Vec<ShtepChannel>,
     /// Optional, human-readable summaries carried straight from the
     /// sidecar — see `SCHEMA.md`'s "Discontinuity handling"/"Rewind
-    /// handling" sections. Not consumed by `sde-core` yet (a documented
-    /// follow-up — see `PROJECT_PLAN.md`); exposed here so a caller can
+    /// handling" sections. Not consumed by `sde-core` yet (see
+    /// `docs/FORMATS.md`); exposed here so a caller can
     /// still read them.
     pub discontinuities: Vec<Discontinuity>,
     pub rewinds: Vec<Rewind>,

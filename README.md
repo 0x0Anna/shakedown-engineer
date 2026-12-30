@@ -1,50 +1,122 @@
 # Shakedown Engineer
 
-A rally race-engineer tool: creating and analyzing vehicle setups per stage
-(suspension, ABS/TCS/aero electronics — not just driver performance), for use with
-Richard Burns Rally, Dirt Rally, Assetto Corsa Rally, and EA WRC.
+A rally race engineer's tool for developing vehicle setups per stage, surface and
+condition, backed by telemetry and driver feedback. Supports Richard Burns Rally and
+Assetto Corsa Rally; Dirt Rally and EA WRC are planned.
 
-Its telemetry log parsing layer (`sde-formats`/`sde-core`) is a Rust + Slint port of
-[racer-coder/TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis)
-(AiM XRK, MoTeC LD, ECUMaster ADULOG, RaceLogic VBOX, Race Technology RUN, MegaLogViewer
-MLG, iRacing IBT) — kept general-purpose and sim-agnostic, since it's the shared
-foundation both circuit and rally analysis are built on. The setup/analysis features
-built on top of it (`sde-setup`, `sde-analysis`, per-sim setup adapters) are where the
-project diverges from a straight port and focuses specifically on rally.
+Telemetry parsing and the session model (`sde-formats`, `sde-core`) began as a Rust
+port of [TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) and
+also work for circuit data.
 
-See [`PROJECT_PLAN.md`](./PROJECT_PLAN.md) for full architecture, crate layout,
-milestone sequence, and format-validation notes. That file is the source of truth for
-scope and design decisions — this README is just the quick-start.
+See [`PROJECT_PLAN.md`](./PROJECT_PLAN.md) for scope, status and
+architecture, and [`docs/FORMATS.md`](./docs/FORMATS.md) for file layouts.
 
 ![sde-app: multi-lap comparison with stacked channel docks](./content/screenshot.png)
 
 ## Status
 
-Milestones 1–6 done:
+Working in the app:
 
 - **Telemetry parsing** — MoTeC `.ld` (+ the `.ldx` lap sidecar), iRacing `.ibt`,
-  shtep, and NGP's native `.tsv`, behind one `sde-core::Session` model.
+  shtep `.tsv`, and AC Rally CSV, behind one `sde-core::Session` model.
 - **GUI** — worksheets of channel docks (drag a dock by its header to reorder
   it, or Ctrl+drag to merge it into another as an overlay group), channel
   search, lap selection and
-  comparison, math channels, timeline zoom/pan, and a time-or-distance x-axis.
+  comparison, math channels, timeline zoom/pan, and a distance-or-time x-axis.
+  Hover to read values on every chart, click to move the playhead, drag to zoom
+  and double-click to zoom out. Channels are listed by topic, and the start
+  screen offers the recordings opened last.
+  Panels, their sections and single docks collapse and expand, and the layout
+  is remembered.
+- **Playback** — play a recording like a replay: the charts' cursor, the stage
+  map and the car view move together, at 0.1x to 16x, sample by sample, or
+  looping the zoomed part.
+- **Vehicle analysis** — findings and numbers on dampers, brakes, tyres, body
+  attitude, ABS/TC, lockups and jumps, for the part of the run on the charts,
+  with a report to save as Markdown or CSV.
 - **RBR/RSF integration** — install-root discovery, replay `.rpl`/`.ini`
   metadata, and a cross-check of the replay's recovery spots against the
   telemetry's own time penalties.
 - **Setups** — a `.lsp` parser, a sim-agnostic setup model, a diff engine, and
   a setup panel that auto-resolves the loaded run's sheet and can show only
   what differs from another.
-- **Assetto Corsa Rally** — telemetry from [acr_telemetry](https://github.com/decnet100/acr_telemetry)'s
+- **Assistant** — ask Claude, an OpenAI model or a local one (LM Studio,
+  llama.cpp) about the run on the charts and the open setup. It
+  answers and recommends changes; tick the ones to try and save them as a new
+  setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
+  checked against the setup first, and a file that is replaced is backed up to
+  `%APPDATA%\sde-app\setup-backups` (on Linux, `~/.config/sde-app/setup-backups`).
+  Close AC Rally before saving to it.
+- **Assetto Corsa Rally** — telemetry from [acr_telemetry](https://github.com/0x0Anna/acr_telemetry)'s
   `acr_export --csv` (about 196 channels; on game 0.7 many, such as damage,
   tyre wear and per-zone tyre temperatures, are always zero because the game
   does not fill them), and saved setups from `CarSetupsDataSaveSlot.sav`, which
   the setup model and diff engine handle like RBR's `.lsp`. `diff_setups
   file.sav::name` diffs two saved setups from the command line.
 
-Next is `sde-analysis` (milestone 7): damper velocity histograms, ABS/TC
-intervention stats, ride-height/roll estimates, brake bias effectiveness. See
-`PROJECT_PLAN.md` — its "Where things stand / what to pick up next" section is
-kept current, and the milestone list below it has the full detail.
+Library crates that are done but have no screens in the app yet:
+
+- **Setup development** (`sde-workbook`) — setup revisions per car, stage,
+  surface and condition, linked to runs and driver feedback.
+- **Maps and run comparison** (`sde-gis`, `sde-core`) — track map, corners,
+  sector splits and time delta by distance.
+
+Setup screens are next.
+
+### Keys
+
+| Key | |
+|---|---|
+| Space | Play or pause |
+| Left, Right | One sample back or on |
+| Shift+Left, Shift+Right | 5 s back or on |
+| Home, End | Start or end |
+| Up, Down | Faster or slower |
+| Ctrl+1 to Ctrl+5 | Channels, map and car, analysis, setup, assistant panel |
+| Ctrl+scroll on a chart | Zoom; add Shift to pan |
+
+### Who answers in the assistant
+
+Choose it above the question. The line below the choice says where a question
+goes.
+
+- **Claude** (Claude Opus 5.6), on your own API account:
+
+  ```sh
+  ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+  ```
+
+  It needs 30-day data retention, so it does not work for an organization with
+  zero data retention.
+- **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
+  is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`
+  (on Linux, `~/.config/sde-app/assistant.txt`).
+- **LM Studio** or **llama.cpp**, on this computer or another one in your
+  network: start the server, then press Connect. For another computer, enter its
+  address, such as `192.168.1.5:1234`, and let its server accept connections from
+  the network. LM Studio listens on port 1234. llama.cpp's port depends on its
+  version (9931 now, 8080 before), so change the address if it does not answer.
+  Load the model with a context of 16384 or more, since a setup alone can take
+  6000 tokens:
+
+  ```sh
+  llama-server -m Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf -c 32768 -np 1 --min-p 0 --load-mode none --reasoning-effort high
+  ```
+
+  Of the local models tried, Muse Glimmer 1.5 (16 GB of video memory) did best,
+  with Gemma 4 31B (20 GB) close behind; an answer takes one to two minutes. Still
+  judge each change yourself: both sometimes suggest one that works against the
+  complaint. `--load-mode none` keeps the model out of system memory. The app
+  sends no temperature, so the values in the model's file apply. In LM Studio, set
+  the reasoning effort to high where you load the model.
+
+  If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`. The keys for
+  Claude and OpenAI are never sent to it.
+
+A question sends your text, the analysis of the run (with the car and venue
+names) and the setup's values. The recording, the driver's name, file names and
+setup names are not sent. After a change of model, the next question also sends
+the talk so far; "New talk" starts afresh.
 
 ## Workspace layout
 
@@ -54,15 +126,16 @@ crates/
 ├── sde-formats/ibt/     # iRacing .ibt parser
 ├── sde-formats/shtep/   # SimHub telemetry export parser
 ├── sde-formats/acr/     # AC Rally: acr_telemetry's CSV export + the game's saved setups (.sav)
-├── sde-formats/rbr/     # RBR/RSF companion files: install paths, replay .ini, .lsp setups, .tsv
+├── sde-formats/rbr/     # RBR/RSF companion files: install paths, replay .ini, .lsp setups
 ├── sde-core/            # Session/Channel/Lap data model, wraps sde-formats
-├── sde-setup/           # Sim-agnostic setup model + diff engine, and the RBR adapter
-├── sde-cli/             # `dump_channels` and `diff_setups` example binaries
+├── sde-setup/           # Sim-agnostic setup model, diff engine, saving changes, per-sim adapters
+├── sde-assistant/       # Questions to Claude, OpenAI or a local model, and the setup changes they recommend
+├── sde-analysis/        # Vehicle analysis and engineer report
+├── sde-gis/             # Track path, corners, map overlays, GeoJSON
+├── sde-workbook/        # Setup revisions, runs and driver feedback
+├── sde-cli/             # `dump_channels`, `diff_setups`, `compare_runs`, `track_map`
 └── sde-app/             # Slint GUI shell — the only crate that depends on Slint
 ```
-
-Future crates (not yet started): `sde-analysis`, `sde-gis`, `sde-video`, and
-additional `sde-formats::<format>` parsers (XRK, VBOX, ADULOG, RUN, MLG).
 
 ## Building
 
@@ -90,6 +163,13 @@ cargo run -p sde-cli --bin diff_setups -- path/to/setup.lsp [path/to/other.lsp]
 With one path, prints the setup sheet; with two, prints only the values that
 differ, with deltas and percentages.
 
+```sh
+cargo run -p sde-cli --bin compare_runs -- reference.csv other.csv
+cargo run -p sde-cli --bin track_map -- run.csv track.geojson
+```
+
+Sector splits and time delta between two runs, and a run's track as GeoJSON.
+
 ## Contributing
 
 See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for build/test/lint requirements and workspace
@@ -97,8 +177,8 @@ conventions. This project follows a [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Reference repos
 
-Local clones used for format validation and domain modeling (see `PROJECT_PLAN.md`
-for details on how each was used):
+Local clones used for format validation and domain modeling (see
+`docs/FORMATS.md`):
 
 - `../TrackDataAnalysis` — the original Python tool this project's telemetry parsing
   layer ports; primary oracle for the MoTeC LD format (`data/motec.py`, `data/base.py`).

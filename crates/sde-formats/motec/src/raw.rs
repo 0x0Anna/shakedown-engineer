@@ -1,6 +1,6 @@
 //! `binrw`-derived structs mirroring the fixed-record parts of the MoTeC
 //! LD binary layout. Byte offsets are taken from `TrackDataAnalysis`'s
-//! `data/motec.py` `_decode()` (the primary oracle per PROJECT_PLAN.md),
+//! `data/motec.py` `_decode()` (the primary oracle per `docs/FORMATS.md`),
 //! cross-checked against `gotzl/ldparser`'s `ldHead.fmt` / `ldChan.fmt`
 //! struct format strings.
 //!

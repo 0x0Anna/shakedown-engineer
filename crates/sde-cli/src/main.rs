@@ -1,10 +1,9 @@
 //! `dump_channels` — minimal CLI proving the sde-formats parsers -> sde-core
-//! `Session` data-model boundary works, ahead of any GUI (milestone 2's
-//! goal per PROJECT_PLAN.md).
+//! `Session` data-model boundary works without a GUI.
 //!
 //! Usage: `dump_channels <path-to-file.ld|.ibt|.tsv|.csv>`
 
-// `doc_markdown`: fires on the plain-English `PROJECT_PLAN.md` mention
+// `doc_markdown`: fires on plain-English file and crate names
 // above; not worth backtick-wrapping for a doc-only lint.
 // `single_match_else`: the suggested `if let ... else { ...; return }`
 // rewrite isn't clearer than the existing early-return `match` here.
@@ -26,17 +25,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let ext = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_lowercase());
-
-    let session = match ext.as_deref() {
-        Some("ibt") => sde_core::Session::load_ibt(&path).map_err(|e| e.to_string()),
-        Some("tsv") => sde_core::Session::load_shtep(&path).map_err(|e| e.to_string()),
-        Some("csv") => sde_core::Session::load_acr(&path).map_err(|e| e.to_string()),
-        _ => sde_core::Session::load_motec(&path).map_err(|e| e.to_string()),
-    };
-    let session = match session {
+    let session = match sde_core::Session::load(&path) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to load {}: {e}", path.display());

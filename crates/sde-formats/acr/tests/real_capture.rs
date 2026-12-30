@@ -73,8 +73,8 @@ fn values_and_stable_units_match_the_source() {
 #[test]
 fn channels_the_game_does_not_fill_still_parse_as_zeros() {
     // Tyre wear, damage and the per-zone tyre temperatures are zero in the
-    // game's shared memory even after contact on 0.7 (see the ACR note under
-    // milestone 9 in PROJECT_PLAN.md); they must load, not error or vanish.
+    // game's shared memory even after contact on 0.7 (see
+    // docs/FORMATS.md); they must load, not error or vanish.
     let f = fixture();
     for name in ["tyre_wear_FL", "car_damage_front", "tyre_temp_m_FL"] {
         let c = f.channel(name).unwrap_or_else(|| panic!("missing {name}"));

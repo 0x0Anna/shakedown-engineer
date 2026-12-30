@@ -57,4 +57,7 @@ pub enum AcrError {
     /// than the file has bytes for.
     #[error("{file_name:?} is truncated or malformed near byte {offset}")]
     TruncatedSave { file_name: String, offset: usize },
+
+    #[error("{file_name:?} was not changed: {reason}")]
+    CannotRewrite { file_name: String, reason: String },
 }

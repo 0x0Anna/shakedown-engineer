@@ -25,7 +25,7 @@ pub const SOURCE: &str = "RBR/RSF .lsp";
 ///
 /// Deliberately incomplete. Units here are the ones the real captures
 /// confirm — stiffnesses in N/m (26000), pressures in Pa (195000 tyre,
-/// 4000000 brake = 4 MPa, matching PROJECT_PLAN.md's capture notes),
+/// 4000000 brake = 4 MPa, see `docs/FORMATS.md`),
 /// lengths in m (0.23). The angles (`MaxSteeringLock`, `WheelAxisInclination`)
 /// and the various ratio-like NGP values are left unlabelled: their
 /// magnitudes are *consistent* with radians and 0..1 ratios, but nothing in
@@ -107,6 +107,7 @@ pub fn from_lsp(parsed: &LspSetup, name: &str) -> Setup {
         // `SavedGames\<CarPhysicsFolder>\` folder they live in. Callers
         // with that context (the replay `.ini`) fill this in.
         car: None,
+        stage: None,
         groups,
     }
 }
@@ -406,11 +407,8 @@ mod tests {
 
         let d = crate::diff(&left, &right);
         // 73 values differ between the two runs, front springs
-        // 26000 -> 45500 N/m among them. PROJECT_PLAN.md's capture notes
-        // said 58; that was an undercount from the original manual
-        // investigation — a plain line diff of the two files (ignoring the
-        // trailing NULs) reports 73 differing value lines, agreeing with
-        // this parser exactly.
+        // 26000 -> 45500 N/m among them. A plain line diff of
+        // the two files (ignoring the trailing NULs) also reports 73.
         assert_eq!(d.change_count(), 73);
         let front_spring = d
             .groups

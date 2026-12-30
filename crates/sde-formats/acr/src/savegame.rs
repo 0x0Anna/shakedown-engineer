@@ -11,12 +11,12 @@
 //! ```text
 //! GVAS header .. class "/Script/dmengine.SaveGameSlot" .. "None" .. opaque
 //! FString  "CarSetupsSaveGameData"
-//! u32      opaque (0x70d5), u32 opaque (1)
+//! u32      number of bytes after this field, u32 opaque (1)
 //! u32      car count, then per car:
 //!   FString  car id (e.g. "SkodaFabiaRSRally2")
 //!   u32      setup count, then per setup:
-//!     u32 opaque, u8 0xff, u32 opaque (1)
-//!     FString name, FString author (often empty)
+//!     FText name: u32 flags, u8 0xff (no history), u32 1, FString
+//!     FString author (often empty)
 //!     i64     .NET DateTime ticks (UTC) of the save
 //!     FString game version, FString car id, FString stage id
 //!     u32     has-surface flag, then FString surface when 1 ("Gravel"/"Tarmac")
@@ -28,8 +28,12 @@
 //! `"(Pads:Type00_Soft)"`. Keys are dotted paths (`Brakes.FrontLeft.Disc`).
 //! The parser leaves both untouched; interpreting them is the job of the
 //! `sde-setup` adapter.
+//!
+//! [`rewrite_setup`] is the way back: it splices new values, or a changed copy
+//! of a setup, into the bytes and leaves every other byte as it was.
 
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::AcrError;
@@ -138,42 +142,91 @@ pub fn parse_car_setups(path: &Path) -> Result<CarSetupsSave, AcrError> {
 ///
 /// See [`parse_car_setups`].
 pub fn parse_car_setups_bytes(bytes: &[u8], file_name: &str) -> Result<CarSetupsSave, AcrError> {
+    let located = locate(bytes, file_name)?;
+    Ok(CarSetupsSave {
+        cars: located
+            .cars
+            .into_iter()
+            .map(|car| CarSetups {
+                car_id: car.car_id,
+                setups: car.setups.into_iter().map(|s| s.setup).collect(),
+            })
+            .collect(),
+    })
+}
+
+/// A parsed save with the byte positions [`rewrite_setup`] needs.
+struct Located {
+    /// Of the field that holds the number of bytes after it.
+    size_at: usize,
+    cars: Vec<LocatedCar>,
+    /// Just past the last setup.
+    end: usize,
+}
+
+struct LocatedCar {
+    car_id: String,
+    setup_count_at: usize,
+    setups: Vec<LocatedSetup>,
+}
+
+struct LocatedSetup {
+    setup: SavedSetup,
+    span: Range<usize>,
+    /// These include the length prefix of the string.
+    name: Range<usize>,
+    values: Vec<Range<usize>>,
+    ticks_at: usize,
+}
+
+fn locate(bytes: &[u8], file_name: &str) -> Result<Located, AcrError> {
+    let not_a_save = || AcrError::NotSetupSave {
+        file_name: file_name.to_string(),
+    };
     if !bytes.starts_with(b"GVAS") {
-        return Err(AcrError::NotSetupSave {
-            file_name: file_name.to_string(),
-        });
+        return Err(not_a_save());
     }
     let needle = fstring_bytes(PAYLOAD_TYPE);
-    let Some(start) = find(bytes, &needle) else {
-        return Err(AcrError::NotSetupSave {
-            file_name: file_name.to_string(),
-        });
-    };
+    let start = find(bytes, &needle).ok_or_else(not_a_save)?;
 
+    let size_at = start + needle.len();
     let mut r = Reader {
         bytes,
-        pos: start + needle.len(),
+        pos: size_at,
         file_name,
     };
-    r.skip(8)?; // two opaque u32s
+    r.skip(8)?; // the size and an opaque u32
     let car_count = r.count(4)?;
     let mut cars = Vec::with_capacity(car_count);
     for _ in 0..car_count {
         let car_id = r.fstring()?;
+        let setup_count_at = r.pos;
         let setup_count = r.count(1)?;
         let mut setups = Vec::with_capacity(setup_count);
         for _ in 0..setup_count {
             setups.push(read_setup(&mut r)?);
         }
-        cars.push(CarSetups { car_id, setups });
+        cars.push(LocatedCar {
+            car_id,
+            setup_count_at,
+            setups,
+        });
     }
-    Ok(CarSetupsSave { cars })
+    Ok(Located {
+        size_at,
+        cars,
+        end: r.pos,
+    })
 }
 
-fn read_setup(r: &mut Reader<'_>) -> Result<SavedSetup, AcrError> {
-    r.skip(4 + 1 + 4)?; // opaque u32, 0xff marker, opaque u32
+fn read_setup(r: &mut Reader<'_>) -> Result<LocatedSetup, AcrError> {
+    let start = r.pos;
+    r.skip(4 + 1 + 4)?; // the head of the name's FText
+    let name_at = r.pos;
     let name = r.fstring()?;
+    let name_span = name_at..r.pos;
     let author = r.fstring()?;
+    let ticks_at = r.pos;
     let saved_ticks = r.i64()?;
     let game_version = r.fstring()?;
     let car_id = r.fstring()?;
@@ -186,19 +239,166 @@ fn read_setup(r: &mut Reader<'_>) -> Result<SavedSetup, AcrError> {
     r.skip(8)?;
     let entry_count = r.count(8)?;
     let mut entries = Vec::with_capacity(entry_count);
+    let mut values = Vec::with_capacity(entry_count);
     for _ in 0..entry_count {
-        entries.push((r.fstring()?, r.fstring()?));
+        let key = r.fstring()?;
+        let value_at = r.pos;
+        entries.push((key, r.fstring()?));
+        values.push(value_at..r.pos);
     }
-    Ok(SavedSetup {
-        name,
-        author,
-        saved_ticks,
-        game_version,
-        car_id,
-        stage,
-        surface,
-        entries,
+    Ok(LocatedSetup {
+        setup: SavedSetup {
+            name,
+            author,
+            saved_ticks,
+            game_version,
+            car_id,
+            stage,
+            surface,
+            entries,
+        },
+        span: start..r.pos,
+        name: name_span,
+        values,
+        ticks_at,
     })
+}
+
+/// .NET `DateTime` ticks for a time in seconds since the Unix epoch.
+#[must_use]
+pub const fn ticks_from_unix_secs(secs: i64) -> i64 {
+    (secs + UNIX_EPOCH_SECS_SINCE_YEAR_1) * 10_000_000
+}
+
+/// The bytes of a save with `values` (dotted key, text value) changed in the
+/// setup equal to `original`, or, with `new_name`, in a copy of it added
+/// after the car's other setups. `saved_ticks` becomes the time of the save.
+///
+/// Every byte that does not belong to the change stays as it was. The result
+/// is parsed again and compared before it is returned.
+///
+/// # Errors
+///
+/// The errors of [`parse_car_setups`], and [`AcrError::CannotRewrite`] if the
+/// setup or a key is not there, the name is taken, or the file has anything
+/// in it that this parser does not account for.
+pub fn rewrite_setup(
+    bytes: &[u8],
+    file_name: &str,
+    original: &SavedSetup,
+    values: &[(String, String)],
+    new_name: Option<&str>,
+    saved_ticks: i64,
+) -> Result<Vec<u8>, AcrError> {
+    let refuse = |reason: String| AcrError::CannotRewrite {
+        file_name: file_name.to_string(),
+        reason,
+    };
+    let unknown_layout =
+        || refuse("this game version stores something here that is not understood".to_string());
+
+    let located = locate(bytes, file_name)?;
+    let after_size = located.size_at + 4;
+    let size = u32::from_le_bytes([
+        bytes[located.size_at],
+        bytes[located.size_at + 1],
+        bytes[located.size_at + 2],
+        bytes[located.size_at + 3],
+    ]);
+    if located.end != bytes.len() || size as usize != bytes.len() - after_size {
+        return Err(unknown_layout());
+    }
+    let (car_index, setup_index) = located
+        .cars
+        .iter()
+        .enumerate()
+        .find_map(|(c, car)| Some((c, car.setups.iter().position(|s| s.setup == *original)?)))
+        .ok_or_else(|| refuse(format!("the setup {:?} is no longer in it", original.name)))?;
+    let car = &located.cars[car_index];
+    let source = &car.setups[setup_index];
+    if let Some(name) = new_name {
+        let taken = |s: &LocatedSetup| s.setup.name.to_lowercase() == name.to_lowercase();
+        if car.setups.iter().any(taken) {
+            return Err(refuse(format!("this car already has a setup {name:?}")));
+        }
+    }
+
+    // What the changed setup must read back as.
+    let mut wanted = source.setup.clone();
+    wanted.saved_ticks = saved_ticks;
+    let mut splices: Vec<(Range<usize>, Vec<u8>)> = Vec::new();
+    if let Some(name) = new_name {
+        wanted.name = name.to_string();
+        splices.push((source.name.clone(), encode_fstring(name)));
+    }
+    splices.push((
+        source.ticks_at..source.ticks_at + 8,
+        saved_ticks.to_le_bytes().to_vec(),
+    ));
+    for (key, value) in values {
+        let mut found = wanted.entries.iter_mut().enumerate();
+        let Some((i, entry)) = found.find(|(_, (k, _))| k == key) else {
+            return Err(refuse(format!("the setup has no value {key:?}")));
+        };
+        entry.1.clone_from(value);
+        splices.retain(|(span, _)| *span != source.values[i]);
+        splices.push((source.values[i].clone(), encode_fstring(value)));
+    }
+    splices.sort_by_key(|(span, _)| span.start);
+
+    let mut record = Vec::with_capacity(source.span.len() + 64);
+    let mut at = source.span.start;
+    for (span, new) in &splices {
+        record.extend_from_slice(&bytes[at..span.start]);
+        record.extend_from_slice(new);
+        at = span.end;
+    }
+    record.extend_from_slice(&bytes[at..source.span.end]);
+
+    let replaced = if new_name.is_some() {
+        let end = car.setups.last().map_or(source.span.end, |s| s.span.end);
+        end..end
+    } else {
+        source.span.clone()
+    };
+    let mut out = Vec::with_capacity(bytes.len() + record.len());
+    out.extend_from_slice(&bytes[..replaced.start]);
+    out.extend_from_slice(&record);
+    out.extend_from_slice(&bytes[replaced.end..]);
+    if new_name.is_some() {
+        let count = u32::try_from(car.setups.len() + 1).map_err(|_| unknown_layout())?;
+        out[car.setup_count_at..car.setup_count_at + 4].copy_from_slice(&count.to_le_bytes());
+    }
+    let size = u32::try_from(out.len() - after_size).map_err(|_| unknown_layout())?;
+    out[located.size_at..after_size].copy_from_slice(&size.to_le_bytes());
+
+    let mut expected = parse_car_setups_bytes(bytes, file_name)?;
+    let setups = &mut expected.cars[car_index].setups;
+    if new_name.is_some() {
+        setups.push(wanted);
+    } else {
+        setups[setup_index] = wanted;
+    }
+    if parse_car_setups_bytes(&out, file_name)? != expected {
+        return Err(refuse("the result did not read back as intended".into()));
+    }
+    Ok(out)
+}
+
+/// A string as the game writes it: nothing but a zero length when empty, one
+/// byte per character when it is ASCII, else UTF-16 with a negative length.
+fn encode_fstring(s: &str) -> Vec<u8> {
+    if s.is_empty() {
+        return 0_i32.to_le_bytes().to_vec();
+    }
+    if s.is_ascii() {
+        return fstring_bytes(s);
+    }
+    let units: Vec<u16> = s.encode_utf16().chain([0]).collect();
+    let len = i32::try_from(units.len()).unwrap_or(i32::MAX);
+    let mut out = (-len).to_le_bytes().to_vec();
+    out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    out
 }
 
 /// An Unreal `FString` as it appears on disk: `i32` length (including the
@@ -302,7 +502,8 @@ mod tests {
         let mut out = b"GVAS".to_vec();
         out.extend_from_slice(&[0xAA; 37]); // stand-in for header + opaque bytes
         out.extend(fstring(PAYLOAD_TYPE));
-        out.extend(0x70d5_u32.to_le_bytes());
+        let size_at = out.len();
+        out.extend([0; 4]);
         out.extend(1_u32.to_le_bytes());
         out.extend((cars.len() as u32).to_le_bytes());
         for (car, setups) in cars {
@@ -337,6 +538,8 @@ mod tests {
                 }
             }
         }
+        let size = (out.len() - size_at - 4) as u32;
+        out[size_at..size_at + 4].copy_from_slice(&size.to_le_bytes());
         out
     }
 
@@ -463,5 +666,77 @@ mod tests {
             parse_car_setups_bytes(&bytes, "t.sav"),
             Err(AcrError::TruncatedSave { .. })
         ));
+    }
+
+    fn pair(key: &str, value: &str) -> (String, String) {
+        (key.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn a_change_touches_only_its_setup() {
+        let (a, b) = (setup("A", Some("Gravel")), setup("B", None));
+        let bytes = build(&[
+            ("SkodaFabiaRSRally2", vec![a.clone(), b.clone()]),
+            ("Peugeot206", vec![setup("C", None)]),
+        ]);
+        let changes = [pair("Brakes.FrontLeft.PadCompound", "(Pads:Type20_Medium)")];
+        let out = rewrite_setup(&bytes, "t.sav", &a, &changes, None, 7).unwrap();
+
+        let mut wanted = a;
+        wanted.saved_ticks = 7;
+        wanted.entries[1].1 = "(Pads:Type20_Medium)".to_string();
+        let expected = build(&[
+            ("SkodaFabiaRSRally2", vec![wanted, b]),
+            ("Peugeot206", vec![setup("C", None)]),
+        ]);
+        assert_eq!(out, expected, "sizes and counts included");
+    }
+
+    #[test]
+    fn a_copy_goes_after_the_cars_other_setups() {
+        let (a, b, c) = (setup("A", None), setup("B", None), setup("C", None));
+        let bytes = build(&[
+            ("SkodaFabiaRSRally2", vec![a.clone(), b.clone()]),
+            ("Peugeot206", vec![c.clone()]),
+        ]);
+        let changes = [pair("Brakes.BrakesMain.FrontBias", "0.540000")];
+        let out = rewrite_setup(&bytes, "t.sav", &a, &changes, Some("A v2"), 7).unwrap();
+
+        let mut copy = a.clone();
+        copy.name = "A v2".to_string();
+        copy.saved_ticks = 7;
+        copy.entries[0].1 = "0.540000".to_string();
+        let expected = build(&[
+            ("SkodaFabiaRSRally2", vec![a.clone(), b, copy]),
+            ("Peugeot206", vec![c]),
+        ]);
+        assert_eq!(out, expected);
+
+        let accented = rewrite_setup(&bytes, "t.sav", &a, &[], Some("Évo"), 7).unwrap();
+        let save = parse_car_setups_bytes(&accented, "t.sav").unwrap();
+        assert!(save.find("Évo", None).is_some());
+    }
+
+    #[test]
+    fn anything_unexpected_is_refused() {
+        let a = setup("A", None);
+        let bytes = build(&[("SkodaFabiaRSRally2", vec![a.clone(), setup("B", None)])]);
+        let refused = |bytes: &[u8], original: &SavedSetup, values: &[_], name: Option<&str>| {
+            matches!(
+                rewrite_setup(bytes, "t.sav", original, values, name, 7),
+                Err(AcrError::CannotRewrite { .. })
+            )
+        };
+        assert!(!refused(&bytes, &a, &[], None));
+        assert!(refused(&bytes, &a, &[pair("No.Such.Key", "1")], None));
+        assert!(refused(&bytes, &a, &[], Some("b")), "name taken");
+        assert!(refused(&bytes, &setup("Gone", None), &[], None));
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(refused(&longer, &a, &[], None), "unknown trailing data");
+        let mut wrong_size = bytes;
+        let at = find(&wrong_size, &fstring(PAYLOAD_TYPE)).unwrap() + fstring(PAYLOAD_TYPE).len();
+        wrong_size[at] ^= 1;
+        assert!(refused(&wrong_size, &a, &[], None));
     }
 }

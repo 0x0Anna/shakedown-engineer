@@ -1,7 +1,6 @@
 //! Verifies `Session::load_ibt` derives lap boundaries from iRacing's
 //! `Lap`/`LapDist`/`Speed` channels via the state machine ported from
-//! TDA's `data/iracing.py` `_find_laps` (see PROJECT_PLAN.md's "IBT
-//! (iRacing) format findings").
+//! TDA's `data/iracing.py` `_find_laps` (see `docs/FORMATS.md`).
 //!
 //! Fixture: `crates/sde-formats/ibt/tests/fixtures/synthetic.ibt` — `Lap`
 //! goes 0,0,1,1,2 over 5 samples at 10 Hz, with `LapDist`/`Speed` set so

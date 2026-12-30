@@ -7,6 +7,7 @@
 //! writes Windows-style relative paths regardless of host OS), and it's
 //! worth unit testing without a display.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use sde_setup::{Setup, SetupChange, SetupDiff};
@@ -29,7 +30,25 @@ pub struct SetupRow {
     pub detail: String,
 }
 
+/// Longest label and value, in characters, that fit on one line of the panel.
+const ONE_LINE_CHARS: usize = 50;
+/// Room taken by a diff row's percentage.
+const DETAIL_CHARS: usize = 10;
+
 impl SetupRow {
+    /// Whether the value needs a line of its own, so that neither it nor the
+    /// label (which names the wheel) is cut short.
+    #[must_use]
+    pub fn is_two_line(&self) -> bool {
+        let detail = if self.detail.is_empty() {
+            0
+        } else {
+            DETAIL_CHARS
+        };
+        !self.is_group
+            && self.label.chars().count() + self.value.chars().count() + detail > ONE_LINE_CHARS
+    }
+
     fn group(label: impl Into<String>) -> Self {
         Self {
             is_group: true,
@@ -38,6 +57,21 @@ impl SetupRow {
             detail: String::new(),
         }
     }
+}
+
+/// The rows left when the groups named in `folded` show only their header.
+#[must_use]
+pub fn fold(rows: Vec<SetupRow>, folded: &HashSet<String>) -> Vec<SetupRow> {
+    let mut hidden = false;
+    rows.into_iter()
+        .filter(|row| {
+            if row.is_group {
+                hidden = folded.contains(&row.label);
+                return true;
+            }
+            !hidden
+        })
+        .collect()
 }
 
 /// Locate the `.lsp` file a replay `.ini`'s `SetupName` refers to.
@@ -138,6 +172,86 @@ pub fn rows_for_diff(diff: &SetupDiff) -> Vec<SetupRow> {
     rows
 }
 
+/// Whether `path` is named like an AC Rally setup save (`.sav`).
+#[must_use]
+pub fn is_acr_save(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("sav"))
+}
+
+/// Whether `path` is named like a setup, not a recording.
+#[must_use]
+pub fn is_setup_file(path: &Path) -> bool {
+    is_acr_save(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lsp"))
+}
+
+/// Load a setup file: an RBR `.lsp` is one sheet, an AC Rally `.sav` holds
+/// all of the player's. Returns the sheet to show first, plus every sheet in
+/// the save (empty for `.lsp`) for the panel's picker.
+///
+/// # Errors
+///
+/// A message for the user, if the file can't be read or parsed, or is a save
+/// with no setups in it.
+pub fn load_setup_file(path: &Path) -> Result<(Setup, Vec<Setup>), String> {
+    if !is_acr_save(path) {
+        let setup = sde_setup::rbr::load_lsp(path).map_err(|e| e.to_string())?;
+        return Ok((setup, Vec::new()));
+    }
+    let saved = sde_setup::acr::load_sav(path).map_err(|e| e.to_string())?;
+    let first = saved
+        .first()
+        .cloned()
+        .ok_or("This save has no car setups in it yet.")?;
+    Ok((first, saved))
+}
+
+/// A note for the panel when an AC Rally setup and the loaded run name
+/// different cars. `vehicle` is the recording's (`"Skoda Fabia RS Rally2"`),
+/// the setup has the game's id (`"SkodaFabiaRSRally2"`), so only letters and
+/// digits are compared, and either may be the longer one (`"Peugeot 206 WRC"`
+/// and `"Peugeot206"`).
+#[must_use]
+pub fn car_mismatch(setup: &Setup, vehicle: &str) -> Option<String> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let car = setup.car.as_deref()?;
+    let (setup_car, run_car) = (plain(car), plain(vehicle));
+    // "AC Rally" is what older exports wrote instead of the car.
+    if setup.source != sde_setup::acr::SOURCE
+        || setup_car.is_empty()
+        || run_car.is_empty()
+        || run_car == "acrally"
+        || setup_car.contains(&run_car)
+        || run_car.contains(&setup_car)
+    {
+        return None;
+    }
+    Some(format!(
+        "This setup is for {car}, but the run was driven in {}.",
+        vehicle.trim()
+    ))
+}
+
+/// Picker labels, aligned with `setups`: `"SkodaFabiaRSRally2: Gravel Short"`.
+#[must_use]
+pub fn saved_setup_labels(setups: &[Setup]) -> Vec<String> {
+    setups
+        .iter()
+        .map(|s| match &s.car {
+            Some(car) => format!("{car}: {}", s.name),
+            None => s.name.clone(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,6 +275,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A save in the layout `sde_acr::savegame` documents, with one value
+    /// per setup.
+    fn write_save(path: &Path, car: &str, setups: &[(&str, &str)]) {
+        fn text(out: &mut Vec<u8>, s: &str) {
+            out.extend(u32::try_from(s.len() + 1).unwrap().to_le_bytes());
+            out.extend(s.as_bytes());
+            out.push(0);
+        }
+        let mut out = b"GVAS".to_vec();
+        text(&mut out, "CarSetupsSaveGameData");
+        out.extend([0; 8]);
+        out.extend(1_u32.to_le_bytes());
+        text(&mut out, car);
+        out.extend(u32::try_from(setups.len()).unwrap().to_le_bytes());
+        for (name, pressure) in setups {
+            out.extend(2_u32.to_le_bytes());
+            out.push(0xff);
+            out.extend(1_u32.to_le_bytes());
+            text(&mut out, name);
+            text(&mut out, "Driver");
+            out.extend(639_000_000_000_000_000_i64.to_le_bytes());
+            text(&mut out, "0.7.0");
+            text(&mut out, car);
+            text(&mut out, "GreeceS4Loutraki");
+            out.extend(0_u32.to_le_bytes());
+            out.extend([0; 8]);
+            out.extend(1_u32.to_le_bytes());
+            text(&mut out, "Wheels.FrontLeft.TyrePressure");
+            text(&mut out, pressure);
+        }
+        std::fs::write(path, out).unwrap();
+    }
+
+    #[test]
+    fn folded_groups_keep_only_their_header() {
+        let value = |label: &str| SetupRow {
+            is_group: false,
+            label: label.into(),
+            value: "1".into(),
+            detail: String::new(),
+        };
+        let rows = vec![
+            SetupRow::group("Tyres"),
+            value("a"),
+            value("b"),
+            SetupRow::group("Brakes"),
+            value("c"),
+        ];
+        let folded = HashSet::from(["Tyres".to_string(), "Gone".to_string()]);
+        let labels: Vec<_> = fold(rows, &folded).into_iter().map(|r| r.label).collect();
+        assert_eq!(labels, ["Tyres", "Brakes", "c"]);
+    }
+
+    #[test]
+    fn a_save_opens_on_its_first_setup_and_offers_all_of_them() {
+        let dir = temp_dir("sav");
+        let path = dir.join("CarSetupsDataSaveSlot.SAV");
+        write_save(&path, "Fabia", &[("Short", "31.0"), ("Long", "29.0")]);
+
+        let (shown, saved) = load_setup_file(&path).unwrap();
+
+        assert_eq!(shown.name, "Short");
+        assert_eq!(saved_setup_labels(&saved), ["Fabia: Short", "Fabia: Long"]);
+        assert_eq!(sde_setup::diff(&saved[0], &saved[1]).change_count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_setup_for_another_car_is_pointed_out() {
+        let setup = |car: &str| Setup {
+            name: "Gravel".into(),
+            source: sde_setup::acr::SOURCE.into(),
+            car: Some(car.into()),
+            stage: None,
+            groups: vec![],
+        };
+        assert!(car_mismatch(&setup("SkodaFabiaRSRally2"), "Skoda Fabia RS Rally2").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "Peugeot 206 WRC").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "AC Rally").is_none());
+        assert!(car_mismatch(&setup("Peugeot206"), "").is_none());
+        let note = car_mismatch(&setup("Hyundaii20NRally2"), "Skoda Fabia RS Rally2").unwrap();
+        assert!(note.contains("Hyundaii20NRally2") && note.contains("Skoda Fabia RS Rally2"));
+    }
+
+    #[test]
+    fn long_part_names_get_their_own_line() {
+        let row = |label: &str, value: &str| SetupRow {
+            is_group: false,
+            label: label.into(),
+            value: value.into(),
+            detail: String::new(),
+        };
+        assert!(row(
+            "Front Left Disc",
+            "Brembo_09.A003.71_300x32_Baffled_5x130_BremboDisc00"
+        )
+        .is_two_line());
+        assert!(!row("Front Right Pad Compound", "Type00_Soft").is_two_line());
+        assert!(!SetupRow::group("G".repeat(80)).is_two_line());
+    }
+
+    #[test]
+    fn an_empty_or_foreign_save_is_an_error_message_not_a_panic() {
+        let dir = temp_dir("sav-bad");
+        let empty = dir.join("empty.sav");
+        write_save(&empty, "Fabia", &[]);
+        assert!(load_setup_file(&empty)
+            .unwrap_err()
+            .contains("no car setups"));
+
+        let foreign = dir.join("foreign.sav");
+        std::fs::write(&foreign, b"not a save").unwrap();
+        assert!(load_setup_file(&foreign).is_err());
+        assert!(load_setup_file(&dir.join("missing.sav")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -214,6 +445,7 @@ mod tests {
             name: name.into(),
             source: "test".into(),
             car: None,
+            stage: None,
             groups: vec![SetupGroup {
                 key: "Car".into(),
                 name: "Car".into(),

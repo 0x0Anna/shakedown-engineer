@@ -15,4 +15,7 @@ pub enum RbrError {
         #[source]
         source: std::io::Error,
     },
+
+    #[error("the setup was not changed: {reason}")]
+    CannotRewrite { reason: String },
 }

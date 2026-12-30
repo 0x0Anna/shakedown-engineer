@@ -2,7 +2,7 @@
 //! `acr_telemetry` `.csv` file, search/pick channels to add
 //! to a worksheet of stacked line-graph docks, optionally restrict the
 //! view to a single lap (or overlay several laps for comparison), and
-//! drag a shared vertical time cursor over the docks. See
+//! drag or play back a shared vertical time cursor over the docks. See
 //! PROJECT_PLAN.md for scope; see `graph.rs` for the pure plotting/lookup
 //! logic this file wires up to the UI.
 
@@ -21,13 +21,18 @@
 #![allow(clippy::doc_markdown, clippy::suboptimal_flops, clippy::too_many_lines)]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
 use slint::ComponentHandle;
 
-use sde_app::{graph, replay_check, setup_view};
+use sde_app::{axis, channel_list, graph, replay_check, setup_view};
+
+mod analysis_panel;
+mod assistant_panel;
+mod car_panel;
+mod player;
 
 slint::include_modules!();
 
@@ -39,6 +44,8 @@ struct PlottedChannel {
     timecodes: Vec<f64>,
     values: Vec<f64>,
     interpolate: bool,
+    /// For reading its values out.
+    decimals: usize,
 }
 
 /// A small fixed palette cycled through for a dock's overlaid traces
@@ -77,6 +84,8 @@ struct AppState {
     /// root has been set yet, so those dialogs just open wherever the OS
     /// defaults to.
     install_paths: Option<sde_rbr::InstallPaths>,
+    /// The car of the loaded recording, if the RBR install has it.
+    real_car: Option<car_panel::RealCar>,
     /// The replay `.rpl`/`.ini` sidecar describing the currently loaded
     /// telemetry file, if any — either picked manually (see
     /// `on_open_replay_info`) or auto-matched by modification time against
@@ -99,11 +108,21 @@ struct AppState {
     /// setup...". Reset alongside `replay_info` for the same reason: a
     /// previous run's setup would silently describe the wrong car.
     setup: Option<sde_setup::Setup>,
+    /// The file `setup` is in, where changes to it are saved.
+    setup_path: Option<std::path::PathBuf>,
     /// A second setup picked via "Compare...", diffed against `setup`.
     /// `None` means the panel shows the single sheet instead.
     setup_compare: Option<sde_setup::Setup>,
+    /// Every setup in the AC Rally save that was opened last, for the
+    /// panel's picker. One `.sav` holds all of the player's setups, and
+    /// nothing in it says which one a run used, so the user picks.
+    saved_setups: Vec<sde_setup::Setup>,
+    /// The save `saved_setups` came from.
+    saves_path: Option<std::path::PathBuf>,
     all_channel_names: Vec<String>,
     filter_text: String,
+    /// Topics of the channel list that show their channels, by title.
+    open_topics: HashSet<String>,
     /// Whether the channel sidebar list includes channels
     /// `graph::channel_has_data` considers empty (a format capability the
     /// exporting sim never populated — e.g. `CarPosX_raw` on a title with
@@ -116,12 +135,6 @@ struct AppState {
     /// channels (see `overlay_pending`/`channel_overlay_toggled` for how
     /// a multi-channel dock gets created) — usually just one.
     dock_channels: Vec<Vec<String>>,
-    /// What each dock in `dock_channels` renders — parallel to it (same
-    /// index, same length always; see `graph::DockKind`'s doc comment for
-    /// why it's a separate vector rather than folded into
-    /// `dock_channels`). Every function below that mutates `dock_channels`
-    /// by index applies the same operation to this vector in lockstep.
-    dock_kind: Vec<graph::DockKind>,
     /// Channels queued (via Ctrl+click in the sidebar) to become one new
     /// overlay dock once "Add overlay dock" is clicked; cleared after.
     overlay_pending: Vec<String>,
@@ -166,8 +179,8 @@ struct AppState {
     /// `scroll_gesture` rather than inside it so the gesture logic itself
     /// stays pure and unit-testable, with no clock in it.
     scroll_last_event: Option<std::time::Instant>,
-    /// Time (default) or distance x-axis — see `graph::AxisMode`. Reset to
-    /// `Time` on every file load; toggled independently of lap
+    /// Time or distance x-axis — see `graph::AxisMode`. Chosen on every file
+    /// load (see `default_axis_mode`); toggled independently of lap
     /// selection/zoom, both of which stay time-based regardless.
     axis_mode: graph::AxisMode,
     plotted: HashMap<String, PlottedChannel>,
@@ -182,6 +195,18 @@ struct AppState {
     /// touches neither) can skip re-cloning every plotted channel's full
     /// sample arrays.
     plotted_key: Option<(u64, Vec<Vec<String>>)>,
+    /// Docks shown as their header only, by the channels in them.
+    collapsed_docks: HashSet<Vec<String>>,
+    /// Groups of the setup sheet and of the analysis that show only their
+    /// header, by name.
+    folded_setup_groups: HashSet<String>,
+    folded_metric_groups: HashSet<String>,
+    player: player::Player,
+    /// What the analysis panel shows. `None` while it has nothing to show.
+    report: Option<analysis_panel::Cached>,
+    assistant: assistant_panel::Assistant,
+    /// The stage map and car view. `None` until a file is loaded.
+    car_panel: Option<car_panel::CarPanel>,
 }
 
 /// How long a pause between scroll events ends the current gesture (so
@@ -191,22 +216,15 @@ const SCROLL_GESTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_mi
 
 const VIEW_WIDTH: f64 = 1000.0;
 const VIEW_HEIGHT: f64 = 1000.0;
-/// Fixed column count for the "Grid" worksheet layout (see `app.slint`'s
-/// `DockData.grid-col`/`grid-row`). Derived from `graph`'s copy rather
-/// than spelled out twice, since `graph::drag_drop_target` has to assume
-/// the exact same grid pitch to work out drop targets in that layout.
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-const GRID_COLUMNS: i32 = graph::DOCK_GRID_COLUMNS as i32;
 
-/// Number of y-axis gridlines drawn on a single-channel dock.
-const GRIDLINE_COUNT: usize = 4;
+/// `dock-header-height` in `app.slint`.
+const COLLAPSED_DOCK_HEIGHT: f64 = 27.0;
 
-/// Where the install-root config file lives: `%APPDATA%\sde-app\` on
-/// Windows (this app's only target platform today — see `Cargo.toml`).
-/// `None` if `%APPDATA%` isn't set, in which case the install root simply
-/// isn't persisted rather than the app failing to start.
+/// Where the app keeps its settings and setup backups; see
+/// [`sde_app::config::default_dir`]. `None` if the environment doesn't say, in
+/// which case settings aren't persisted rather than the app failing to start.
 fn config_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("APPDATA").map(|appdata| std::path::PathBuf::from(appdata).join("sde-app"))
+    sde_app::config::default_dir(|name| std::env::var_os(name))
 }
 
 /// Resolve `root` into [`sde_rbr::InstallPaths`], validate it, read the
@@ -221,7 +239,7 @@ fn apply_install_root(window: &AppWindow, state: &Rc<RefCell<AppState>>, root: s
     let ngp_settings = sde_rbr::read_ngp_settings(&install_paths).ok();
 
     let mut status = if report.root_looks_valid() {
-        format!("RBR install root: {}", install_paths.root.display())
+        format!("RBR install root: {}.", install_paths.root.display())
     } else {
         format!(
             "Warning: {} doesn't look like an RBR install (missing RichardBurnsRally.ini and/or Plugins\\NGP\\Telemetry.ini).",
@@ -242,11 +260,151 @@ fn apply_install_root(window: &AppWindow, state: &Rc<RefCell<AppState>>, root: s
 
     state.borrow_mut().install_paths = Some(install_paths);
     window.set_install_status_text(status.into());
+    // Also after picking a root while another sim's file is open.
+    window.set_install_status_visible(true);
+}
+
+type Flag = (&'static str, fn(&AppWindow) -> bool, fn(&AppWindow, bool));
+type Width = (
+    &'static str,
+    fn(&AppWindow) -> f32,
+    fn(&AppWindow, f32),
+    std::ops::RangeInclusive<f32>,
+);
+
+/// Which panels and sections are open, as saved between launches.
+const LAYOUT_FLAGS: [Flag; 13] = [
+    (
+        "channels_panel_visible",
+        AppWindow::get_channels_panel_visible,
+        AppWindow::set_channels_panel_visible,
+    ),
+    (
+        "car_panel_visible",
+        AppWindow::get_car_panel_visible,
+        AppWindow::set_car_panel_visible,
+    ),
+    (
+        "analysis_panel_visible",
+        AppWindow::get_analysis_panel_visible,
+        AppWindow::set_analysis_panel_visible,
+    ),
+    (
+        "setup_panel_visible",
+        AppWindow::get_setup_panel_visible,
+        AppWindow::set_setup_panel_visible,
+    ),
+    (
+        "assistant_panel_visible",
+        AppWindow::get_assistant_panel_visible,
+        AppWindow::set_assistant_panel_visible,
+    ),
+    (
+        "channel_list_open",
+        AppWindow::get_channel_list_open,
+        AppWindow::set_channel_list_open,
+    ),
+    (
+        "math_open",
+        AppWindow::get_math_open,
+        AppWindow::set_math_open,
+    ),
+    ("map_open", AppWindow::get_map_open, AppWindow::set_map_open),
+    ("car_open", AppWindow::get_car_open, AppWindow::set_car_open),
+    (
+        "suspension_open",
+        AppWindow::get_suspension_open,
+        AppWindow::set_suspension_open,
+    ),
+    (
+        "scope_open",
+        AppWindow::get_scope_open,
+        AppWindow::set_scope_open,
+    ),
+    (
+        "findings_open",
+        AppWindow::get_findings_open,
+        AppWindow::set_findings_open,
+    ),
+    (
+        "status_open",
+        AppWindow::get_status_open,
+        AppWindow::set_status_open,
+    ),
+];
+
+/// Panel widths, with the limits their splitters have in `app.slint`.
+const LAYOUT_WIDTHS: [Width; 4] = [
+    (
+        "channels_width",
+        AppWindow::get_channels_width,
+        AppWindow::set_channels_width,
+        170.0..=420.0,
+    ),
+    (
+        "analysis_width",
+        AppWindow::get_analysis_width,
+        AppWindow::set_analysis_width,
+        300.0..=640.0,
+    ),
+    (
+        "setup_width",
+        AppWindow::get_setup_width,
+        AppWindow::set_setup_width,
+        300.0..=560.0,
+    ),
+    (
+        "assistant_width",
+        AppWindow::get_assistant_width,
+        AppWindow::set_assistant_width,
+        320.0..=640.0,
+    ),
+];
+
+fn save_layout(window: &AppWindow) {
+    let Some(dir) = config_dir() else { return };
+    let mut settings = vec![(
+        "stacked",
+        f32::from(u8::from(window.get_layout_mode() != 0)),
+    )];
+    settings.extend(LAYOUT_FLAGS.map(|(name, get, _)| (name, f32::from(u8::from(get(window))))));
+    settings.extend(LAYOUT_WIDTHS.map(|(name, get, _, _)| (name, get(window))));
+    // Best effort, like the install root.
+    let _ = sde_app::config::save_layout(&dir, &settings);
+}
+
+fn restore_layout(window: &AppWindow) {
+    let Some(dir) = config_dir() else { return };
+    let saved = sde_app::config::load_layout(&dir);
+    if let Some(stacked) = saved.get("stacked") {
+        window.set_layout_mode(i32::from(*stacked != 0.0));
+    }
+    for (name, _, set) in LAYOUT_FLAGS {
+        if let Some(open) = saved.get(name) {
+            set(window, *open != 0.0);
+        }
+    }
+    for (name, _, set, limits) in LAYOUT_WIDTHS {
+        if let Some(width) = saved.get(name) {
+            set(window, width.clamp(*limits.start(), *limits.end()));
+        }
+    }
+}
+
+/// Add `name` to the set, or take it out if it is there.
+fn toggle_in<T: std::hash::Hash + Eq>(set: &mut HashSet<T>, name: T) {
+    if !set.remove(&name) {
+        set.insert(name);
+    }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
-    let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState::default()));
+    restore_layout(&window);
+    let state: Rc<RefCell<AppState>> = Rc::new(RefCell::new(AppState {
+        open_topics: HashSet::from([channel_list::Topic::Driving.title().to_string()]),
+        ..AppState::default()
+    }));
 
     if let Some(root) = config_dir().and_then(|dir| sde_app::config::load_install_root(&dir)) {
         apply_install_root(&window, &state, root);
@@ -255,6 +413,19 @@ fn main() -> Result<(), slint::PlatformError> {
     // So the (hidden by default) setup panel opens onto its empty-state
     // guidance rather than a blank column before any file is loaded.
     refresh_setup_panel(&window, &state);
+
+    // `sde-app <file>`: how acr_launcher's "Open in Shakedown Engineer"
+    // hands a recording over, and what a file association would use.
+    // `args_os`, since a path need not be valid Unicode.
+    if let Some(path) = std::env::args_os().nth(1) {
+        let path = Path::new(&path);
+        if setup_view::is_setup_file(path) {
+            open_setup_file(&window, &state, path);
+        } else {
+            open_recording(&window, &state, path);
+        }
+    }
+    refresh_recent(&window);
 
     {
         let window_weak = window.as_weak();
@@ -292,8 +463,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     return; // user cancelled
                 };
 
-                load_file(&window, &state, &path);
-                refresh_replay_status(&window, &state);
+                open_recording(&window, &state, &path);
             });
         });
     }
@@ -386,9 +556,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 // leaves whatever the panel had (possibly a manually opened
                 // sheet), rather than clearing the panel as a side effect of
                 // picking a replay.
-                if let Some(setup) = auto_resolve_setup(&state) {
+                if let Some((setup, path)) = auto_resolve_setup(&state) {
                     let mut state_mut = state.borrow_mut();
                     state_mut.setup = Some(setup);
+                    state_mut.setup_path = Some(path);
                     state_mut.setup_compare = None;
                 }
                 refresh_setup_panel(&window, &state);
@@ -409,20 +580,36 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(window) = window_weak.upgrade() else {
                     return;
                 };
-                let Some(setup) = pick_setup(&state, "Open a car setup (.lsp)") else {
-                    return;
-                };
-                {
-                    let mut state_mut = state.borrow_mut();
-                    state_mut.setup = Some(setup);
-                    // A newly picked *primary* setup invalidates any active
-                    // comparison — the pair the user set up was between two
-                    // specific sheets, and silently re-pointing one half of it
-                    // would show a diff they never asked for.
-                    state_mut.setup_compare = None;
+                if let Some(path) = pick_setup_path(&state, "Open a car setup", true) {
+                    open_setup_file(&window, &state, &path);
                 }
-                refresh_setup_panel(&window, &state);
             });
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_saved_setup_selected(move |index| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            {
+                let mut state = state.borrow_mut();
+                let picked = usize::try_from(index)
+                    .ok()
+                    .and_then(|i| state.saved_setups.get(i).cloned());
+                let Some(setup) = picked else { return };
+                // While comparing, the picker chooses the right-hand sheet,
+                // so two setups from one save can be compared.
+                if state.setup_compare.is_some() {
+                    state.setup_compare = Some(setup);
+                } else {
+                    state.setup = Some(setup);
+                    state.setup_path = state.saves_path.clone();
+                }
+            }
+            refresh_setup_panel(&window, &state);
         });
     }
 
@@ -439,9 +626,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 let Some(window) = window_weak.upgrade() else {
                     return;
                 };
-                let Some(setup) = pick_setup(&state, "Compare against a car setup (.lsp)") else {
-                    return;
+                // With a save open, compare inside it: start against the
+                // current sheet and let the picker choose the other one.
+                let from_save = {
+                    let state = state.borrow();
+                    let current = state.setup.as_ref();
+                    current.filter(|s| state.saved_setups.contains(s)).cloned()
                 };
+                let setup = from_save.or_else(|| {
+                    let path =
+                        pick_setup_path(&state, "Compare against a car setup (.lsp)", false)?;
+                    sde_setup::rbr::load_lsp(&path).ok()
+                });
+                let Some(setup) = setup else { return };
                 state.borrow_mut().setup_compare = Some(setup);
                 refresh_setup_panel(&window, &state);
             });
@@ -487,6 +684,38 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let window_weak = window.as_weak();
         let state = state.clone();
+        window.on_channel_topic_toggled(move |title| {
+            if let Some(window) = window_weak.upgrade() {
+                toggle_in(&mut state.borrow_mut().open_topics, title.to_string());
+                refresh_channel_list(&window, &state);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_open_recent(move |index| {
+            // The list may have changed on disk, so it is read again; the
+            // window still shows the one that was clicked.
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            let shown = usize::try_from(index).ok().and_then(|i| {
+                use slint::Model as _;
+                let folder = window.get_recent_folders().row_data(i)?;
+                let name = window.get_recent_names().row_data(i)?;
+                Some(Path::new(folder.as_str()).join(name.as_str()))
+            });
+            if let Some(path) = shown {
+                open_recording(&window, &state, &path);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
         window.on_dock_selected(move |name| {
             let Some(window) = window_weak.upgrade() else {
                 return;
@@ -501,7 +730,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 {
                     // It's already its own standalone dock — remove it.
                     state.dock_channels.remove(pos);
-                    remove_dock_kind(&mut state, pos);
                 } else if !state.dock_channels.iter().any(|g| g.contains(&name)) {
                     // Not on the worksheet at all yet — add it as a new
                     // standalone dock. (If it's already part of a
@@ -509,7 +737,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     // nothing — remove the whole dock via its "x" instead,
                     // since "which dock" would be ambiguous otherwise.)
                     state.dock_channels.push(vec![name]);
-                    state.dock_kind.push(graph::DockKind::TimeSeries);
                 }
             }
             refresh_channel_list(&window, &state);
@@ -528,7 +755,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut state_mut = state.borrow_mut();
                 if index < state_mut.dock_channels.len() {
                     state_mut.dock_channels.remove(index);
-                    remove_dock_kind(&mut state_mut, index);
                 }
                 drop(state_mut);
                 refresh_channel_list(&window, &state);
@@ -560,8 +786,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // `graph::drag_drop_target` and all the list surgery in
     // `graph::reorder_docks`/`graph::merge_docks`, all pure and unit
     // tested. The same drag geometry feeds both actions, which is what
-    // lets a modifier pick between them (see the interaction notes under
-    // milestone 5 in PROJECT_PLAN.md).
+    // lets a modifier pick between them.
     {
         let window_weak = window.as_weak();
         let state = state.clone();
@@ -583,11 +808,10 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let window_weak = window.as_weak();
         let state = state.clone();
-        window.on_dock_drag_moved(move |index, dx, dy, cell_width, cell_height, ctrl_held| {
+        window.on_dock_drag_moved(move |index, dy, open_height, ctrl_held| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let layout = graph::DockLayout::from_index(window.get_layout_mode());
             let mut state_mut = state.borrow_mut();
             // A `moved` can arrive without a preceding `down` having been
             // recorded (a press that started before the dock existed);
@@ -596,15 +820,18 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             state_mut.dock_drag_source = Some(source);
-            state_mut.dock_drag_target = graph::drag_drop_target(
-                layout,
-                source,
-                state_mut.dock_channels.len(),
-                f64::from(dx),
-                f64::from(dy),
-                f64::from(cell_width),
-                f64::from(cell_height),
-            );
+            let heights: Vec<f64> = state_mut
+                .dock_channels
+                .iter()
+                .map(|group| {
+                    if state_mut.collapsed_docks.contains(group) {
+                        COLLAPSED_DOCK_HEIGHT
+                    } else {
+                        f64::from(open_height)
+                    }
+                })
+                .collect();
+            state_mut.dock_drag_target = graph::drag_drop_target(source, &heights, f64::from(dy));
             state_mut.dock_drag_merges = ctrl_held;
             drop(state_mut);
             refresh_dock_drag_ui(&window, &state);
@@ -622,19 +849,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let changed = match (state_mut.dock_drag_source, state_mut.dock_drag_target) {
                 (Some(source), Some(target)) => {
                     if state_mut.dock_drag_merges {
-                        let changed =
-                            graph::merge_docks(&mut state_mut.dock_channels, source, target);
-                        if changed {
-                            merge_dock_kind(&mut state_mut, source, target);
-                        }
-                        changed
+                        graph::merge_docks(&mut state_mut.dock_channels, source, target)
                     } else {
-                        let changed =
-                            graph::reorder_docks(&mut state_mut.dock_channels, source, target);
-                        if changed {
-                            reorder_dock_kind(&mut state_mut, source, target);
-                        }
-                        changed
+                        graph::reorder_docks(&mut state_mut.dock_channels, source, target)
                     }
                 }
                 // A press with no drag (or a drag that ended over nothing)
@@ -685,7 +902,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !state_mut.overlay_pending.is_empty() {
                     let group = std::mem::take(&mut state_mut.overlay_pending);
                     state_mut.dock_channels.push(group);
-                    state_mut.dock_kind.push(graph::DockKind::TimeSeries);
                 }
             }
             refresh_channel_list(&window, &state);
@@ -702,41 +918,6 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             state.borrow_mut().overlay_pending.clear();
             refresh_channel_list(&window, &state);
-        });
-    }
-
-    {
-        let window_weak = window.as_weak();
-        let state = state.clone();
-        window.on_gg_circle_add_requested(move || {
-            let Some(window) = window_weak.upgrade() else {
-                return;
-            };
-            let mut state_mut = state.borrow_mut();
-            let Some(session) = state_mut.session.as_ref() else {
-                return;
-            };
-            match graph::resolve_gg_channel_names(session) {
-                Some((lat_channel, long_channel)) => {
-                    state_mut
-                        .dock_channels
-                        .push(vec![lat_channel.clone(), long_channel.clone()]);
-                    state_mut.dock_kind.push(graph::DockKind::GgCircle {
-                        lat_channel,
-                        long_channel,
-                    });
-                    drop(state_mut);
-                    window.set_gg_circle_status_text(String::new().into());
-                    refresh_channel_list(&window, &state);
-                    replot(&window, &state);
-                }
-                None => {
-                    drop(state_mut);
-                    window.set_gg_circle_status_text(
-                        "No lateral/longitudinal g-force channels found for a g-g circle.".into(),
-                    );
-                }
-            }
         });
     }
 
@@ -826,6 +1007,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
+            let share = player::share_at(&state.borrow(), f64::from(fraction));
             {
                 let mut state_mut = state.borrow_mut();
                 let (delta_x, delta_y) = (f64::from(delta_x), f64::from(delta_y));
@@ -854,7 +1036,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
 
                 let current = state_mut.zoom.unwrap_or((0.0, 1.0));
-                let updated = graph::zoom_scroll(current, delta_x, delta_y, f64::from(fraction));
+                // The window is a share of the time, also on a distance axis.
+                let pointer = share.map_or(0.5, |s| (s - current.0) / (current.1 - current.0));
+                let updated = graph::zoom_scroll(current, delta_x, delta_y, pointer);
                 state_mut.zoom = (!graph::is_full_zoom(updated)).then_some(updated);
             }
             replot(&window, &state);
@@ -890,6 +1074,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
             }
             refresh_axis_ui(&window, &state);
+            refresh_zoom_ui(&window, &state);
             replot(&window, &state);
         });
     }
@@ -977,20 +1162,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 for group in &mut state_mut.dock_channels {
                     group.retain(|n| *n != name);
                 }
-                // Drop the now-empty groups from `dock_channels` and their
-                // paired `dock_kind` entries together, rather than
-                // filtering each independently — two separate `retain`s
-                // could desync if a future edit changed one predicate but
-                // not the other.
-                let kinds = std::mem::take(&mut state_mut.dock_kind);
-                let (channels, kinds): (Vec<_>, Vec<_>) = state_mut
-                    .dock_channels
-                    .drain(..)
-                    .zip(kinds)
-                    .filter(|(g, _)| !g.is_empty())
-                    .unzip();
-                state_mut.dock_channels = channels;
-                state_mut.dock_kind = kinds;
+                state_mut.dock_channels.retain(|g| !g.is_empty());
                 state_mut.overlay_pending.retain(|n| *n != name);
                 if let Some(session) = state_mut.session.as_mut() {
                     session.channels.remove(&name);
@@ -1008,53 +1180,87 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let window_weak = window.as_weak();
-        // Last use of the outer `state` Rc in `main`, so it can just be
-        // moved into this closure instead of cloned.
-        window.on_cursor_moved(move |fraction| {
+        let state = state.clone();
+        window.on_map_clicked(move |x, y| {
+            if let Some(window) = window_weak.upgrade() {
+                car_panel::click_map(&window, &state, f64::from(x), f64::from(y));
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_map_zoomed(move |factor| {
+            if let Some(window) = window_weak.upgrade() {
+                car_panel::zoom_map(&window, &state, f64::from(factor));
+            }
+        });
+    }
+
+    player::connect(&window, &state);
+    analysis_panel::connect(&window, &state);
+    assistant_panel::connect(&window, &state);
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_layout_changed(move || {
+            if let Some(window) = window_weak.upgrade() {
+                save_layout(&window);
+                // It is not kept up to date while collapsed.
+                analysis_panel::refresh(&window, &state);
+            }
+        });
+    }
+
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_dock_collapse_toggled(move |index| {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            let state = state.borrow();
-            let Some(session) = state.session.as_ref() else {
-                return;
-            };
-            let ranges = current_ranges(session, &state);
-            let (ranges, time_span) = graph::apply_zoom(&ranges, state.zoom);
-            if ranges.is_empty() {
-                return;
+            let mut state = state.borrow_mut();
+            let group = usize::try_from(index)
+                .ok()
+                .and_then(|i| state.dock_channels.get(i).cloned());
+            if let Some(group) = group {
+                toggle_in(&mut state.collapsed_docks, group);
+                refresh_collapsed_docks(&window, &mut state);
             }
+        });
+    }
 
-            let distance_channel = session
-                .key_channel_map
-                .distance
-                .as_deref()
-                .and_then(|name| session.channels.get(name));
-            let abs_times = cursor_abs_times(
-                &ranges,
-                time_span,
-                f64::from(fraction),
-                state.axis_mode,
-                distance_channel,
-            );
+    {
+        let window_weak = window.as_weak();
+        let state = state.clone();
+        window.on_setup_group_toggled(move |name| {
+            if let Some(window) = window_weak.upgrade() {
+                toggle_in(
+                    &mut state.borrow_mut().folded_setup_groups,
+                    name.to_string(),
+                );
+                refresh_setup_panel(&window, &state);
+            }
+        });
+    }
 
-            let cursor_values: Vec<slint::SharedString> = state
-                .dock_channels
-                .iter()
-                .map(|group| cursor_text_for_group(&state, group, &abs_times).into())
-                .collect();
-
-            let readout = match (state.axis_mode, distance_channel) {
-                (graph::AxisMode::Distance, Some(dist_ch)) => {
-                    let axis_span = graph::distance_axis_span(dist_ch, &ranges);
-                    format!("d = {:.1} m", f64::from(fraction) * axis_span)
-                }
-                _ => format!("t = {:.1} ms", f64::from(fraction) * time_span),
+    {
+        let window_weak = window.as_weak();
+        // Last use of the outer `state` Rc in `main`, so it can just be
+        // moved into this closure instead of cloned.
+        window.on_setup_groups_folded(move |fold| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
             };
-
-            window.set_cursor_visible(true);
-            window.set_cursor_fraction(fraction);
-            window.set_cursor_time_text(readout.into());
-            window.set_cursor_values(slint::ModelRc::new(slint::VecModel::from(cursor_values)));
+            state.borrow_mut().folded_setup_groups.clear();
+            if fold {
+                let rows = setup_rows(&state.borrow());
+                let groups = rows.into_iter().filter(|r| r.is_group).map(|r| r.label);
+                state.borrow_mut().folded_setup_groups.extend(groups);
+            }
+            refresh_setup_panel(&window, &state);
         });
     }
 
@@ -1087,13 +1293,15 @@ fn latest_value_text_for_group(
         .map(|name| {
             let units = session.channels.get(name).map(|c| c.units.as_str());
             let values = session.channels.get(name).map_or_else(String::new, |c| {
+                let decimals = axis::readout_decimals(&c.values);
                 ranges
                     .iter()
                     .filter_map(|&(_, end)| {
                         graph::value_at_raw(&c.timecodes, &c.values, c.interpolate, end).map(|v| {
+                            let v = axis::number(v, decimals);
                             match units {
-                                Some(u) if !u.is_empty() => format!("{v:.3} {u}"),
-                                _ => format!("{v:.3}"),
+                                Some(u) if !u.is_empty() => format!("{v} {u}"),
+                                _ => v,
                             }
                         })
                     })
@@ -1124,7 +1332,7 @@ fn cursor_text_for_group(state: &AppState, group: &[String], abs_times: &[f64]) 
                     .iter()
                     .filter_map(|&abs_t| {
                         graph::value_at_raw(&c.timecodes, &c.values, c.interpolate, abs_t)
-                            .map(|v| format!("{v:.3}"))
+                            .map(|v| axis::number(v, c.decimals))
                     })
                     .collect::<Vec<_>>()
                     .join(" | ")
@@ -1162,13 +1370,13 @@ fn cursor_abs_times(
     fraction: f64,
     axis_mode: graph::AxisMode,
     distance_channel: Option<&sde_core::Channel>,
-) -> Vec<f64> {
+) -> Vec<Option<f64>> {
     match (axis_mode, distance_channel) {
         (graph::AxisMode::Distance, Some(dist_ch)) => {
             let axis_span = graph::distance_axis_span(dist_ch, ranges);
             ranges
                 .iter()
-                .filter_map(|&(start, end)| {
+                .map(|&(start, end)| {
                     let start_dist = graph::value_at(dist_ch, start)?;
                     let target_dist = start_dist + fraction * axis_span;
                     let abs_t = graph::time_at_distance(dist_ch, start, end, target_dist)?;
@@ -1180,7 +1388,7 @@ fn cursor_abs_times(
             let t_rel = fraction * time_span;
             ranges
                 .iter()
-                .map(|&(start, end)| (start + t_rel).min(end))
+                .map(|&(start, end)| Some((start + t_rel).min(end)))
                 .collect()
         }
     }
@@ -1234,36 +1442,17 @@ fn current_range(session: &sde_core::Session, lap_index: usize) -> Option<(f64, 
     }
 }
 
-/// Apply the same "remove dock `index`" operation `graph::reorder_docks`'/
-/// `graph::merge_docks`'s callers already perform on `dock_channels` to
-/// `dock_kind` too, keeping the two vectors parallel. Used at every
-/// `AppState::dock_channels.remove(index)` call site — see `dock_kind`'s
-/// doc comment on why this lockstep happens in `main.rs` rather than
-/// inside `graph.rs`'s pure, `Vec<Vec<String>>`-only functions.
-fn remove_dock_kind(state: &mut AppState, index: usize) {
-    if index < state.dock_kind.len() {
-        state.dock_kind.remove(index);
-    }
-}
-
-/// Lockstep counterpart to `graph::reorder_docks` for `dock_kind`.
-fn reorder_dock_kind(state: &mut AppState, source: usize, target: usize) {
-    if source == target || source >= state.dock_kind.len() || target >= state.dock_kind.len() {
-        return;
-    }
-    let moved = state.dock_kind.remove(source);
-    state.dock_kind.insert(target, moved);
-}
-
-/// Lockstep counterpart to `graph::merge_docks` for `dock_kind`: the
-/// source dock disappears (its kind with it) and the target dock's own
-/// kind is left exactly as it was — merging channels into an existing
-/// dock never changes what kind of dock it is.
-fn merge_dock_kind(state: &mut AppState, source: usize, target: usize) {
-    if source == target || source >= state.dock_kind.len() || target >= state.dock_kind.len() {
-        return;
-    }
-    state.dock_kind.remove(source);
+/// Push which docks are collapsed into the window. Kept out of `DockData` so
+/// that collapsing one does not rebuild every plot.
+fn refresh_collapsed_docks(window: &AppWindow, state: &mut AppState) {
+    let docks = &state.dock_channels;
+    // A dock that was removed or merged comes back open.
+    state.collapsed_docks.retain(|group| docks.contains(group));
+    let collapsed = docks.iter().map(|g| state.collapsed_docks.contains(g));
+    let collapsed: Vec<bool> = collapsed.collect();
+    let count = collapsed.iter().filter(|c| **c).count();
+    window.set_dock_collapsed_count(i32::try_from(count).unwrap_or(0));
+    window.set_dock_collapsed(to_bool_model(collapsed));
 }
 
 /// Push the in-progress dock drag (which dock is being dragged, which one
@@ -1302,17 +1491,25 @@ fn refresh_channel_list(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             .collect()
     };
     let filtered = graph::filter_channel_names(&visible_names, &state.filter_text);
-    let active: Vec<bool> = filtered
-        .iter()
-        .map(|n| state.dock_channels.iter().any(|g| g.contains(n)))
-        .collect();
-    let pending: Vec<bool> = filtered
-        .iter()
-        .map(|n| state.overlay_pending.contains(n))
-        .collect();
-    window.set_channel_names(to_model(filtered));
-    window.set_channel_active(to_bool_model(active));
-    window.set_channel_overlay_pending(to_bool_model(pending));
+    let searching = !state.filter_text.is_empty();
+    let rows = channel_list::rows(&filtered, &state.open_topics, searching);
+    let rows = rows.into_iter().map(|row| match row {
+        channel_list::Row::Topic { title, count, open } => ChannelRowData {
+            is_topic: true,
+            name: title.into(),
+            count: i32::try_from(count).unwrap_or(i32::MAX),
+            open,
+            ..ChannelRowData::default()
+        },
+        channel_list::Row::Channel(name) => ChannelRowData {
+            active: state.dock_channels.iter().any(|g| g.contains(&name)),
+            pending: state.overlay_pending.contains(&name),
+            name: name.into(),
+            ..ChannelRowData::default()
+        },
+    });
+    window.set_channel_rows(slint::ModelRc::new(rows.collect::<slint::VecModel<_>>()));
+    window.set_channel_count(i32::try_from(filtered.len()).unwrap_or(i32::MAX));
     window.set_overlay_pending_names(to_model(state.overlay_pending.clone()));
 }
 
@@ -1356,7 +1553,7 @@ fn refresh_compare_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 }
 
 /// Push the current zoom window's human-readable range (e.g. `"12.0s -
-/// 48.0s of 120.7s"`) into the window, or clear it when fully zoomed out
+/// 48.0s of 120.7s"`, or in distance on that axis) into the window, or clear it when fully zoomed out
 /// (see `app.slint`'s `zoom-range-text`, which hides the zoom readout/
 /// reset button whenever this is empty). Called whenever the zoom
 /// window, lap selection, or comparison set changes.
@@ -1376,6 +1573,10 @@ fn refresh_zoom_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         return;
     }
 
+    if let Some(text) = player::axis_window(&state).and_then(|axis| axis.distance_text()) {
+        window.set_zoom_range_text(text.into());
+        return;
+    }
     let full_span_s = graph::shared_duration(&ranges) / 1000.0;
     let start_s = zoom.0 * full_span_s;
     let end_s = zoom.1 * full_span_s;
@@ -1408,6 +1609,14 @@ fn refresh_axis_ui(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_axis_mode_label(
         match state.axis_mode {
             graph::AxisMode::Time => "Time",
+            graph::AxisMode::Distance
+                if state
+                    .session
+                    .as_ref()
+                    .is_some_and(sde_core::Session::distance_is_derived) =>
+            {
+                "Distance (from speed)"
+            }
             graph::AxisMode::Distance => "Distance",
         }
         .into(),
@@ -1435,9 +1644,9 @@ fn path_basename(value: &str) -> &str {
 /// These particular fields were picked because they're what decides
 /// whether two runs are actually comparable (setup, conditions, physics
 /// version) or just look like they are (same stage/car) — see
-/// `PROJECT_PLAN.md`'s "UI/UX direction" design note, principle 6 (curated
+/// `PROJECT_PLAN.md`'s UI principle 6 (curated
 /// metadata over a flat property dump) and principle 8 (setup-diff-aware
-/// comparison, not yet built, but this is the raw material for it).
+/// comparison).
 /// `ReplayInfo` has more fields than are shown here (map length, rally
 /// type/name, sky type, surface age, RSF version, ...) — left out for now
 /// as less immediately actionable than what's here; nothing stops adding
@@ -1504,14 +1713,21 @@ fn refresh_replay_status(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     window.set_replay_status_text(text.into());
 }
 
-/// Show a file picker for a `.lsp` setup and load it, defaulting to the
-/// install's `SavedGames\` folder when a root is set. `None` if the user
-/// cancelled *or* the file didn't load — a bad pick leaves the panel
-/// showing whatever it already had rather than blanking it.
-fn pick_setup(state: &Rc<RefCell<AppState>>, title: &str) -> Option<sde_setup::Setup> {
-    let mut dialog = rfd::FileDialog::new()
-        .add_filter("RBR car setup", &["lsp"])
-        .set_title(title);
+/// Show a file picker for a setup, defaulting to the install's
+/// `SavedGames\` folder when a root is set. `None` if cancelled.
+fn pick_setup_path(
+    state: &Rc<RefCell<AppState>>,
+    title: &str,
+    allow_save: bool,
+) -> Option<std::path::PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    if allow_save {
+        dialog = dialog.add_filter("Car setup", &["lsp", "sav"]);
+    }
+    dialog = dialog.add_filter("RBR car setup", &["lsp"]);
+    if allow_save {
+        dialog = dialog.add_filter("AC Rally saved setups", &["sav"]);
+    }
     if let Some(dir) = state
         .borrow()
         .install_paths
@@ -1520,21 +1736,55 @@ fn pick_setup(state: &Rc<RefCell<AppState>>, title: &str) -> Option<sde_setup::S
     {
         dialog = dialog.set_directory(dir);
     }
-    let path = dialog.pick_file()?;
-    sde_setup::rbr::load_lsp(&path).ok()
+    dialog.pick_file()
+}
+
+/// Open an RBR `.lsp`, or an AC Rally `.sav` with every setup in it, as the
+/// panel's primary setup, and show the panel. A file that doesn't load
+/// leaves the panel's sheet alone and says why in its subtitle.
+fn open_setup_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
+    window.invoke_open_panel(3);
+    match setup_view::load_setup_file(path) {
+        Ok((setup, saved)) => {
+            {
+                let mut state = state.borrow_mut();
+                state.setup = Some(setup);
+                state.setup_path = Some(path.to_path_buf());
+                state.saves_path = Some(path.to_path_buf());
+                state.saved_setups = saved;
+                // A newly picked *primary* setup invalidates any active
+                // comparison: the pair the user set up was between two
+                // specific sheets, and silently re-pointing one half of it
+                // would show a diff they never asked for.
+                state.setup_compare = None;
+            }
+            refresh_setup_panel(window, state);
+        }
+        Err(e) => window.set_setup_panel_subtitle(e.into()),
+    }
+}
+
+/// Every row of the setup sheet, or of the comparison.
+fn setup_rows(state: &AppState) -> Vec<setup_view::SetupRow> {
+    match (&state.setup, &state.setup_compare) {
+        (Some(left), Some(right)) => setup_view::rows_for_diff(&sde_setup::diff(left, right)),
+        (Some(setup), None) => setup_view::rows_for_setup(setup),
+        (None, _) => Vec::new(),
+    }
 }
 
 /// Push the setup panel's contents into the window: the whole sheet, or
 /// only what differs once a comparison setup is picked.
 ///
-/// Per PROJECT_PLAN.md's UI/UX design note, principle 8 — a performance
+/// Per PROJECT_PLAN.md's UI principle 8 — a performance
 /// comparison next to *what actually changed between the two setups* is
 /// the differentiated feature here, so the diff view is the one the panel
 /// switches to as soon as there's a second setup to show.
 fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
-    let state = state.borrow();
+    let mut state = state.borrow_mut();
+    assistant_panel::setup_changed(window, &mut state);
 
-    let (title, subtitle, rows, comparing) = match (&state.setup, &state.setup_compare) {
+    let (title, subtitle, comparing) = match (&state.setup, &state.setup_compare) {
         (Some(left), Some(right)) => {
             let diff = sde_setup::diff(left, right);
             let subtitle = if diff.is_empty() {
@@ -1542,12 +1792,7 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             } else {
                 format!("{} values differ", diff.change_count())
             };
-            (
-                format!("{} → {}", left.name, right.name),
-                subtitle,
-                setup_view::rows_for_diff(&diff),
-                true,
-            )
+            (format!("{} → {}", left.name, right.name), subtitle, true)
         }
         (Some(setup), None) => (
             setup.name.clone(),
@@ -1557,7 +1802,6 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 setup.groups.len(),
                 setup.source
             ),
-            setup_view::rows_for_setup(setup),
             false,
         ),
         (None, _) => (
@@ -1565,18 +1809,42 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             "No setup loaded. Set an RBR install root and load a run to \
              resolve its setup automatically, or open one directly."
                 .to_string(),
-            Vec::new(),
             false,
         ),
     };
+    let rows = setup_view::fold(setup_rows(&state), &state.folded_setup_groups);
 
+    // Which of the save's setups the picker stands on: the one it would
+    // change. -1 (nothing) once a sheet from elsewhere has taken over.
+    let shown = state.setup_compare.as_ref().or(state.setup.as_ref());
+    let index = shown
+        .and_then(|s| state.saved_setups.iter().position(|o| o == s))
+        .and_then(|i| i32::try_from(i).ok())
+        .unwrap_or(-1);
+    window.set_saved_setup_labels(to_model(setup_view::saved_setup_labels(
+        &state.saved_setups,
+    )));
+    window.set_saved_setup_index(index);
     window.set_setup_panel_title(title.into());
     window.set_setup_panel_subtitle(subtitle.into());
     window.set_setup_comparing(comparing);
+    let mismatch = state
+        .setup
+        .as_ref()
+        .zip(
+            state
+                .session
+                .as_ref()
+                .and_then(|s| s.metadata.get("Vehicle")),
+        )
+        .and_then(|(setup, vehicle)| setup_view::car_mismatch(setup, vehicle));
+    window.set_setup_warning(mismatch.unwrap_or_default().into());
     window.set_setup_rows(slint::ModelRc::new(slint::VecModel::from(
         rows.into_iter()
             .map(|row| SetupRowData {
+                is_two_line: row.is_two_line(),
                 is_group: row.is_group,
+                open: row.is_group && !state.folded_setup_groups.contains(&row.label),
                 label: row.label.into(),
                 value: row.value.into(),
                 detail: row.detail.into(),
@@ -1589,7 +1857,9 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 /// both an install root (to resolve RSF's install-relative `SetupName`)
 /// and a loaded replay `.ini`; a missing or unreadable file just means no
 /// setup, not an error worth surfacing over the telemetry itself.
-fn auto_resolve_setup(state: &Rc<RefCell<AppState>>) -> Option<sde_setup::Setup> {
+fn auto_resolve_setup(
+    state: &Rc<RefCell<AppState>>,
+) -> Option<(sde_setup::Setup, std::path::PathBuf)> {
     let state = state.borrow();
     let paths = state.install_paths.as_ref()?;
     let setup_name = state.replay_info.as_ref()?.car.setup_name.as_ref()?;
@@ -1599,7 +1869,7 @@ fn auto_resolve_setup(state: &Rc<RefCell<AppState>>) -> Option<sde_setup::Setup>
     // folder it lives in) — the replay does, so fill it in here where
     // both are in hand.
     setup.car.clone_from(&state.replay_info.as_ref()?.car.model);
-    Some(setup)
+    Some((setup, path))
 }
 
 fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
@@ -1638,19 +1908,23 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
                 // exactly the same terms.
                 let setup = state_mut.setup.take();
                 let setup_compare = state_mut.setup_compare.take();
+                let saved_setups = std::mem::take(&mut state_mut.saved_setups);
+                let open_topics = std::mem::take(&mut state_mut.open_topics);
                 *state_mut = AppState {
                     install_paths,
                     replay_info,
                     replay_auto_match_gap,
                     setup,
                     setup_compare,
+                    saved_setups,
+                    open_topics,
                     ..AppState::default()
                 };
             }
             window.set_docks(to_dock_model(vec![]));
-            window.set_channel_names(to_model(vec![]));
-            window.set_channel_active(to_bool_model(vec![]));
-            window.set_channel_overlay_pending(to_bool_model(vec![]));
+            window.set_run_loaded(false);
+            window.set_channel_rows(slint::ModelRc::default());
+            window.set_channel_count(0);
             window.set_overlay_pending_names(to_model(vec![]));
             window.set_lap_labels(to_model(vec![]));
             window.set_compare_lap_labels(to_model(vec![]));
@@ -1666,14 +1940,47 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
             window.set_zoom_range_text(String::new().into());
             window.set_axis_mode_label("Time".into());
             window.set_axis_distance_available(false);
+            car_panel::refresh(window, state);
+            analysis_panel::refresh(window, state);
+            player::show(window, state);
             return;
         }
     };
+
+    // The RBR install only matters for RBR runs. iRacing and AC Rally files
+    // are recognised by their format or channels.
+    let other_sim = matches!(ext.as_deref(), Some("ibt" | "csv"))
+        || ["g_force_x", "car_pos_x"]
+            .iter()
+            .any(|name| session.channels.contains_key(*name));
+    window.set_install_status_visible(!other_sim);
+
+    // A recording still inside an RBR install says where that is, which helps
+    // if none was picked yet or it has moved since.
+    let known_root = state
+        .borrow()
+        .install_paths
+        .as_ref()
+        .is_some_and(|paths| paths.rbr_ini.is_file());
+    if !known_root {
+        if let Some(root) = sde_rbr::car_model::install_root_of(path) {
+            apply_install_root(window, state, root.to_path_buf());
+            if let Some(dir) = config_dir() {
+                let _ = sde_app::config::save_install_root(&dir, root);
+            }
+        }
+    }
+    let real_car = state
+        .borrow()
+        .install_paths
+        .as_ref()
+        .and_then(|paths| car_panel::real_car(path, &paths.root));
 
     let all_channel_names = graph::channel_names(&session);
     let lap_labels = graph::lap_labels(&session);
     let compare_lap_labels: Vec<String> = (1..=session.laps.len()).map(|n| n.to_string()).collect();
     let default_dock_channels = graph::default_dock_channels(&session);
+    let axis_mode = default_axis_mode(&session);
 
     // Best-effort auto-pair with the replay `.ini` describing this same
     // run (see `sde_rbr::find_matching_replay_ini` — matched by
@@ -1697,21 +2004,23 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     {
         let mut state = state.borrow_mut();
         state.session = Some(session);
+        state.real_car = real_car;
         state.all_channel_names.clone_from(&all_channel_names);
         state.filter_text.clear();
-        state.dock_kind = vec![graph::DockKind::TimeSeries; default_dock_channels.len()];
         state.dock_channels = default_dock_channels;
         state.overlay_pending.clear();
         state.selected_lap_index = 0;
         state.compare_lap_indices.clear();
         state.math_channel_names.clear();
         state.zoom = None;
+        state.collapsed_docks.clear();
+        state.player.rewind();
         // Replay info describes exactly one telemetry file, so it's reset
         // on every new (successful) load — see the field's doc comment —
         // then repopulated here if auto-pairing found a match.
         state.replay_auto_match_gap = auto_replay.as_ref().map(|(_, gap)| *gap);
         state.replay_info = auto_replay.map(|(info, _)| info);
-        state.axis_mode = graph::AxisMode::Time;
+        state.axis_mode = axis_mode;
         state.session_generation += 1;
     }
 
@@ -1721,13 +2030,14 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     let auto_setup = auto_resolve_setup(state);
     {
         let mut state = state.borrow_mut();
-        state.setup = auto_setup;
+        (state.setup, state.setup_path) = auto_setup.unzip();
         // A comparison pairs two specific sheets; the left one just
         // changed, so the pairing no longer means what the user set up.
         state.setup_compare = None;
     }
 
     window.set_window_title(format!("sde-app — {file_name}").into());
+    window.set_run_loaded(true);
     window
         .set_status_text("No channels added to the worksheet yet — click one on the left.".into());
     window.set_lap_labels(to_model(lap_labels));
@@ -1748,12 +2058,66 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     replot(window, state);
 }
 
+/// Load a recording the user picked, and remember it for the start screen.
+fn open_recording(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
+    load_file(window, state, path);
+    refresh_replay_status(window, state);
+    if state.borrow().session.is_some() {
+        if let (Some(dir), Ok(path)) = (config_dir(), std::path::absolute(path)) {
+            // Best effort, like the install root.
+            let _ = sde_app::config::add_recent(&dir, &path);
+        }
+    }
+    refresh_recent(window);
+}
+
+fn refresh_recent(window: &AppWindow) {
+    let recent = config_dir().map_or_else(Vec::new, |dir| sde_app::config::load_recent(&dir));
+    let part = |part: Option<&std::ffi::OsStr>| {
+        part.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
+    };
+    let names = recent.iter().map(|path| part(path.file_name()));
+    let folders = recent.iter().map(|p| part(p.parent().map(Path::as_os_str)));
+    window.set_recent_names(to_model(names.collect()));
+    window.set_recent_folders(to_model(folders.collect()));
+}
+
+/// Distance for a single run that has a usable one: that is what compares
+/// between runs. Time for sessions of laps, whose distance starts again.
+fn default_axis_mode(session: &sde_core::Session) -> graph::AxisMode {
+    let distance = session.key_channel_map.distance.as_deref();
+    let distance = distance.and_then(|name| session.channels.get(name));
+    let range = graph::session_time_range(session);
+    if session.laps.len() <= 1 && distance.is_some_and(|d| graph::only_moves_forward(d, range)) {
+        graph::AxisMode::Distance
+    } else {
+        graph::AxisMode::Time
+    }
+}
+
+fn to_tick_model(ticks: Vec<axis::Tick>) -> slint::ModelRc<TickData> {
+    #[allow(clippy::cast_possible_truncation)]
+    let ticks = ticks.into_iter().map(|tick| TickData {
+        at: tick.at as f32,
+        label: tick.label.into(),
+    });
+    slint::ModelRc::new(ticks.collect::<slint::VecModel<_>>())
+}
+
 /// Rebuild every dock's plot from `state`'s current session/worksheet
 /// channels/lap selection, and push the result into the window's
 /// properties. Called after loading a file, adding/removing a dock, or
 /// changing the lap selection/comparison.
 fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    replot_docks(window, state);
+    car_panel::refresh(window, state);
+    analysis_panel::refresh(window, state);
+    player::show(window, state);
+}
+
+fn replot_docks(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let mut state = state.borrow_mut();
+    refresh_collapsed_docks(window, &mut state);
     let Some(session) = state.session.as_ref() else {
         return;
     };
@@ -1782,6 +2146,9 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         .distance
         .as_deref()
         .and_then(|name| session.channels.get(name));
+
+    let position_ticks = player::axis_window(&state).map_or_else(Vec::new, |axis| axis.ticks());
+    window.set_position_ticks(to_tick_model(position_ticks));
 
     // `plotted` only depends on `session.channels` and `dock_channels`
     // (which channels are plotted), not on `ranges`/`time_span` (the
@@ -1819,13 +2186,7 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     // advances outside comparison mode — see above.
     let mut worksheet_color_index = 0usize;
 
-    for (i, group) in state.dock_channels.iter().enumerate() {
-        // Fixed `GRID_COLUMNS`-wide grid position for the "Grid" layout
-        // mode; ignored by the other layout modes. Computed here so
-        // `app.slint` never needs modulo/division inside markup.
-        #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-        let (grid_row, grid_col) = ((i as i32) / GRID_COLUMNS, (i as i32) % GRID_COLUMNS);
-
+    for group in &state.dock_channels {
         let mut series: Vec<SeriesData> = Vec::new();
         // One entry per channel in `group` (not per trace — see `label`
         // below), only populated when the dock overlays more than one
@@ -1835,108 +2196,78 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         // Only ever set for a single-channel dock (see below) — an
         // overlay dock has no single shared y-scale to draw gridlines
         // against.
-        let mut single_channel_range: Option<(f64, f64)> = None;
-        let mut gg_circle = GgCircleData {
-            trace_commands: String::new().into(),
-            reference_commands: String::new().into(),
-        };
-        let kind_int: i32;
+        let mut single_channel_range: Option<(f64, f64, bool)> = None;
+        // One color per (channel, lap-range) combination
+        // generated, sequential in that order — for the common
+        // single-channel case this is exactly the old per-lap
+        // coloring; overlaying channels just extends the same
+        // sequence. Starts from the running worksheet-wide index
+        // (plain mode) or fresh at 0 (comparison mode, to match
+        // the shared legend) — see above.
+        let mut color_index = if comparing { 0 } else { worksheet_color_index };
 
-        match state.dock_kind.get(i).cloned().unwrap_or_default() {
-            graph::DockKind::TimeSeries => {
-                kind_int = 0;
-                // One color per (channel, lap-range) combination
-                // generated, sequential in that order — for the common
-                // single-channel case this is exactly the old per-lap
-                // coloring; overlaying channels just extends the same
-                // sequence. Starts from the running worksheet-wide index
-                // (plain mode) or fresh at 0 (comparison mode, to match
-                // the shared legend) — see above.
-                let mut color_index = if comparing { 0 } else { worksheet_color_index };
+        for name in group {
+            let Some(channel) = session.channels.get(name) else {
+                continue;
+            };
 
-                for name in group {
-                    let Some(channel) = session.channels.get(name) else {
-                        continue;
-                    };
+            if let Some(plotted) = plotted.as_mut() {
+                plotted.insert(
+                    name.clone(),
+                    PlottedChannel {
+                        timecodes: channel.timecodes.clone(),
+                        values: channel.values.clone(),
+                        interpolate: channel.interpolate,
+                        decimals: axis::readout_decimals(&channel.values),
+                    },
+                );
+            }
 
-                    if let Some(plotted) = plotted.as_mut() {
-                        plotted.insert(
-                            name.clone(),
-                            PlottedChannel {
-                                timecodes: channel.timecodes.clone(),
-                                values: channel.values.clone(),
-                                interpolate: channel.interpolate,
-                            },
-                        );
-                    }
-
-                    if let Some(plot) = graph::build_lap_comparison_plot(
-                        channel,
-                        VIEW_WIDTH,
-                        VIEW_HEIGHT,
-                        &ranges,
-                        time_span,
-                        state.axis_mode,
-                        distance_channel,
-                    ) {
-                        any_data = true;
-                        if group.len() == 1 {
-                            single_channel_range = Some((plot.min_val, plot.max_val));
-                        }
-                        // Only label traces when the dock overlays more than one
-                        // channel — with a single channel the dock header already
-                        // names it, and lap comparison already has its own
-                        // top-level legend (see `DockPanel`'s per-series legend).
-                        let label = if group.len() > 1 {
-                            channel.name.clone()
-                        } else {
-                            String::new()
-                        };
-                        if group.len() > 1 {
-                            // This channel's first trace's color, so the legend
-                            // swatch always matches what the eye picks out as
-                            // "this channel's color" even when it also has
-                            // several lap traces in a different shade sequence.
-                            channel_legend.push(LegendEntry {
-                                label: label.clone().into(),
-                                color: series_color(color_index),
-                            });
-                        }
-                        for s in plot.series {
-                            series.push(SeriesData {
-                                commands: s.commands.into(),
-                                color: series_color(color_index),
-                                label: label.clone().into(),
-                            });
-                            color_index += 1;
-                        }
-                    }
+            if let Some(plot) = graph::build_lap_comparison_plot(
+                channel,
+                VIEW_WIDTH,
+                VIEW_HEIGHT,
+                &ranges,
+                time_span,
+                state.axis_mode,
+                distance_channel,
+            ) {
+                any_data = true;
+                if group.len() == 1 {
+                    single_channel_range = Some((plot.min_val, plot.max_val, plot.whole));
                 }
-
-                if !comparing {
-                    worksheet_color_index = color_index;
+                // Only label traces when the dock overlays more than one
+                // channel — with a single channel the dock header already
+                // names it, and lap comparison already has its own
+                // top-level legend (see `DockPanel`'s per-series legend).
+                let label = if group.len() > 1 {
+                    channel.name.clone()
+                } else {
+                    String::new()
+                };
+                if group.len() > 1 {
+                    // This channel's first trace's color, so the legend
+                    // swatch always matches what the eye picks out as
+                    // "this channel's color" even when it also has
+                    // several lap traces in a different shade sequence.
+                    channel_legend.push(LegendEntry {
+                        label: label.clone().into(),
+                        color: series_color(color_index),
+                    });
+                }
+                for s in plot.series {
+                    series.push(SeriesData {
+                        commands: s.commands.into(),
+                        color: series_color(color_index),
+                        label: label.clone().into(),
+                    });
+                    color_index += 1;
                 }
             }
-            graph::DockKind::GgCircle {
-                lat_channel,
-                long_channel,
-            } => {
-                kind_int = 1;
-                if let (Some(lat), Some(long)) = (
-                    session.channels.get(&lat_channel),
-                    session.channels.get(&long_channel),
-                ) {
-                    if let Some(plot) =
-                        graph::build_gg_scatter_plot(lat, long, &ranges, VIEW_WIDTH, VIEW_HEIGHT)
-                    {
-                        any_data = true;
-                        gg_circle = GgCircleData {
-                            trace_commands: plot.trace_commands.into(),
-                            reference_commands: plot.reference_circle_commands.into(),
-                        };
-                    }
-                }
-            }
+        }
+
+        if !comparing {
+            worksheet_color_index = color_index;
         }
 
         let channel_name = group.join(" + ");
@@ -1952,17 +2283,8 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let latest_value_text = latest_value_text_for_group(session, group, &ranges);
 
         if any_data {
-            #[allow(clippy::cast_possible_truncation)]
-            let gridlines: Vec<GridlineData> = single_channel_range
-                .map(|(min_val, max_val)| {
-                    graph::gridline_values(min_val, max_val, GRIDLINE_COUNT)
-                        .into_iter()
-                        .map(|(y, v)| GridlineData {
-                            y: y as f32,
-                            label: format!("{v:.3}").into(),
-                        })
-                        .collect()
-                })
+            let gridlines = single_channel_range
+                .map(|(min_val, max_val, whole)| axis::value_ticks(min_val, max_val, whole))
                 .unwrap_or_default();
 
             docks.push(DockData {
@@ -1979,12 +2301,8 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_height: VIEW_HEIGHT as f32,
                 has_data: true,
                 status_text: String::new().into(),
-                grid_row,
-                grid_col,
-                gridlines: slint::ModelRc::new(slint::VecModel::from(gridlines)),
+                gridlines: to_tick_model(gridlines),
                 latest_value_text: latest_value_text.into(),
-                kind: kind_int,
-                gg_circle,
             });
         } else {
             #[allow(clippy::cast_possible_truncation)]
@@ -1996,17 +2314,9 @@ fn replot(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 view_width: VIEW_WIDTH as f32,
                 view_height: VIEW_HEIGHT as f32,
                 has_data: false,
-                status_text: if kind_int == 1 {
-                    "No lateral/longitudinal g-force samples in this range.".into()
-                } else {
-                    "No samples in this range.".into()
-                },
-                grid_row,
-                grid_col,
-                gridlines: slint::ModelRc::new(slint::VecModel::from(Vec::<GridlineData>::new())),
+                status_text: "No samples in this range.".into(),
+                gridlines: slint::ModelRc::default(),
                 latest_value_text: String::new().into(),
-                kind: kind_int,
-                gg_circle,
             });
         }
     }

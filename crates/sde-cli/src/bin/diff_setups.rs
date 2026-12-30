@@ -1,5 +1,5 @@
 //! `diff_setups` — print a car setup sheet, or the differences between
-//! two of them (milestone 6 in PROJECT_PLAN.md).
+//! two of them.
 //!
 //! The CLI counterpart to `dump_channels`: it proves the
 //! `sde-rbr` parser -> `sde-setup` model -> diff boundary works

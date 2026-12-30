@@ -252,9 +252,8 @@ pub fn build_plot(
     })
 }
 
-/// Which quantity a dock's graphs use for the horizontal axis. See the
-/// "UI/UX direction: telemetry dashboard, reimagined" design note in
-/// PROJECT_PLAN.md (principle 3): distance is the primary axis for
+/// Which quantity a dock's graphs use for the horizontal axis. See
+/// PROJECT_PLAN.md's UI principle 3: distance is the primary axis for
 /// rally/hillclimb content — stage position is comparable across runs
 /// even when pace (and therefore elapsed time at a given point) differs,
 /// unlike time. Lap/zoom *selection* stays entirely time-based
@@ -347,34 +346,13 @@ pub struct MultiPlotData {
     // The padded `(min, max)` value range every series was scaled against
     // (i.e. `min_val`/`min_val + val_span` from [`value_scale`]) — the
     // same range the y-flip in this function's plotting math uses, so a
-    // gridline built from these two numbers via [`gridline_values`] lines
+    // gridline built from these two numbers via [`crate::axis::value_ticks`] lines
     // up with where the traces actually render, not the raw unpadded data
     // range.
     pub min_val: f64,
     pub max_val: f64,
-}
-
-/// Evenly spaced gridline positions across `[min, max]`, as
-/// `(y_fraction, value)` pairs: `y_fraction` runs `0.0` (at `max`) to
-/// `1.0` (at `max`'s opposite end, `min`), top-to-bottom, matching the
-/// y-flip every plot in this module already applies (`view_height - (v -
-/// min_val) / val_span * view_height` — a larger value plots at a smaller
-/// y). `count` gridlines are returned, evenly spaced inclusive of both
-/// ends; `count == 0` returns an empty `Vec`, and `count == 1` returns a
-/// single gridline at `max`. Degenerate `min == max` still returns
-/// `count` gridlines, all at that same value.
-#[must_use]
-pub fn gridline_values(min: f64, max: f64, count: usize) -> Vec<(f64, f64)> {
-    if count == 0 {
-        return Vec::new();
-    }
-    let denom = count.saturating_sub(1).max(1) as f64;
-    (0..count)
-        .map(|i| {
-            let t = i as f64 / denom;
-            (t, max - t * (max - min))
-        })
-        .collect()
+    /// Every plotted value is a whole number, as for the gear.
+    pub whole: bool,
 }
 
 /// The shared time-axis span for a set of `(start_ms, end_ms)` lap
@@ -393,7 +371,7 @@ pub fn shared_duration(ranges: &[(f64, f64)]) -> f64 {
 /// A timeline zoom window is never allowed to shrink below this fraction
 /// of the full (unzoomed) range — avoids a degenerate/inverted or
 /// division-by-near-zero window from runaway wheel-zooming.
-pub const MIN_ZOOM_WIDTH: f64 = 0.01;
+pub const MIN_ZOOM_WIDTH: f64 = 0.002;
 
 /// One mouse-wheel notch, in the scroll-delta units Slint reports. The
 /// platform convention every desktop toolkit follows; a trackpad reports
@@ -586,6 +564,30 @@ fn clamp_window(start: f64, end: f64) -> (f64, f64) {
     (start.max(0.0), end.min(1.0))
 }
 
+/// The zoom window between two places in the full range, in either order,
+/// widened around its middle if it is below [`MIN_ZOOM_WIDTH`].
+#[must_use]
+pub fn zoom_between(a: f64, b: f64) -> (f64, f64) {
+    let half = ((a - b).abs() / 2.0).max(MIN_ZOOM_WIDTH / 2.0);
+    let middle = f64::midpoint(a, b);
+    clamp_window(middle - half, middle + half)
+}
+
+/// Whether the car only moves forward along `distance` in `start..=end`, so
+/// that it can serve as the x-axis. A lap counter that starts again, or a
+/// recovery that puts the car back, would draw the graphs over themselves.
+#[must_use]
+pub fn only_moves_forward(distance: &Channel, (start, end): (f64, f64)) -> bool {
+    let samples = distance.timecodes.iter().zip(&distance.values);
+    let inside = samples.filter(|(t, _)| (start..=end).contains(*t));
+    let values: Vec<f64> = inside.map(|(_, v)| *v).collect();
+    let (Some(first), Some(last)) = (values.first(), values.last()) else {
+        return false;
+    };
+    let back: f64 = values.windows(2).map(|w| (w[0] - w[1]).max(0.0)).sum();
+    last > first && back <= (last - first) * 0.001
+}
+
 /// Narrow a set of `(start_ms, end_ms)` ranges (see [`shared_duration`])
 /// to a `zoom` sub-window (fractions of the full shared duration, as
 /// produced by [`zoom_scroll`]; `None` means fully zoomed out). Returns
@@ -685,6 +687,8 @@ pub fn build_lap_comparison_plot(
             (lo.min(v), hi.max(v))
         });
     let (min_val, val_span) = value_scale(raw_min, raw_max);
+    let mut values = per_range_samples.iter().flatten();
+    let whole = values.all(|(_, v)| v.fract() == 0.0);
 
     let series = per_range_samples
         .into_iter()
@@ -710,6 +714,7 @@ pub fn build_lap_comparison_plot(
         view_height,
         min_val,
         max_val: min_val + val_span,
+        whole,
     })
 }
 
@@ -814,8 +819,7 @@ pub fn pick_default_channel(session: &sde_core::Session) -> Option<&Channel> {
 ///
 /// The RSF/NGP names (`speed`, `engineRotation`, `throttle`, `brake`,
 /// `gear`, `steering`) are confirmed against a real capture's channel list
-/// (`.sample-data/RBR/…/Run1/motec/*.ld`, see PROJECT_PLAN.md's "RSF
-/// real-capture validation" section) — before these were added, a loaded
+/// (`.sample-data/RBR/…/Run1/motec/*.ld`, see `docs/FORMATS.md`) — before these were added, a loaded
 /// RSF session matched none of the other formats' names and fell all the
 /// way through to [`pick_default_channel`]'s single-channel fallback,
 /// which is the "only shows one panel" bug this list closes for that
@@ -887,97 +891,34 @@ pub fn default_dock_channels(session: &sde_core::Session) -> Vec<Vec<String>> {
     }
 }
 
-/// How the worksheet is arranging its docks. Mirrors `app.slint`'s
-/// `layout-mode` integer, which is what [`DockLayout::from_index`]
-/// converts — the markup keeps it as an int because it's plain UI state
-/// set by three toggle chips.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DockLayout {
-    Stacked,
-    SideBySide,
-    Grid,
-}
-
-impl DockLayout {
-    /// Anything unrecognized reads as [`Stacked`](DockLayout::Stacked),
-    /// which is the worksheet's default.
-    #[must_use]
-    pub fn from_index(index: i32) -> Self {
-        match index {
-            1 => Self::SideBySide,
-            2 => Self::Grid,
-            _ => Self::Stacked,
-        }
-    }
-}
-
-/// Columns in the "Grid" layout mode. Must match the `GRID_COLUMNS` that
-/// `main.rs` precomputes each dock's `grid-row`/`grid-col` against.
-pub const DOCK_GRID_COLUMNS: usize = 2;
-
 /// Which dock index a drag that started on dock `source` and has moved
-/// `(dx, dy)` pixels is currently over, or `None` if it's over the source
-/// itself, over empty space, or outside the worksheet.
+/// `dy` pixels down is currently over, or `None` if it's over the source
+/// itself or beyond the first or last dock.
 ///
-/// Derived from the layout's own regular geometry rather than from hit
-/// testing in markup: every layout mode places docks on a fixed pitch, so
-/// the dragged panel's own `(cell_width, cell_height)` is enough to turn a
-/// pixel delta into a whole number of cells moved. That keeps the
-/// arithmetic here — pure and testable — instead of in `app.slint`, which
-/// is the same split the rest of the layout math already uses (see
-/// `DockData::grid-row`/`grid-col`).
+/// Derived from the layout's own geometry rather than from hit testing in
+/// markup: both layouts are one column of docks with the given `heights`
+/// (collapsed ones are lower), and the target is the dock whose top is
+/// nearest to where the dragged one's top would be. That also gives the
+/// click/drag distinction for free: a drag too short to reach a neighbour
+/// lands back on `source`.
 ///
-/// Rounding to the nearest cell also gives the click/drag distinction for
-/// free: a drag too short to reach a neighbouring cell rounds to zero
-/// cells moved, lands back on `source`, and yields `None`.
-///
-/// Deliberately says nothing about *what* the drop does — the same target
-/// index feeds either [`reorder_docks`] (plain drag) or [`merge_docks`]
-/// (Ctrl held), which is exactly why a modifier can distinguish the two
-/// without needing a second, differently-shaped drop geometry.
+/// Says nothing about *what* the drop does: the same target index feeds
+/// either [`reorder_docks`] (plain drag) or [`merge_docks`] (Ctrl held).
 #[must_use]
-pub fn drag_drop_target(
-    layout: DockLayout,
-    source: usize,
-    dock_count: usize,
-    dx: f64,
-    dy: f64,
-    cell_width: f64,
-    cell_height: f64,
-) -> Option<usize> {
-    if source >= dock_count || cell_width <= 0.0 || cell_height <= 0.0 {
+pub fn drag_drop_target(source: usize, heights: &[f64], dy: f64) -> Option<usize> {
+    // Before the first layout pass a dock can report zero size.
+    if source >= heights.len() || heights.iter().any(|h| *h <= 0.0) {
         return None;
     }
-
-    // The delta is bounded by the window size and the cell by the dock
-    // size, so the quotient can't approach i64's range.
-    #[allow(clippy::cast_possible_truncation)]
-    let steps = |delta: f64, cell: f64| (delta / cell).round() as i64;
-
-    let source_index = i64::try_from(source).ok()?;
-    let count = i64::try_from(dock_count).ok()?;
-    let columns = i64::try_from(DOCK_GRID_COLUMNS).ok()?;
-
-    let target = match layout {
-        DockLayout::Stacked => source_index + steps(dy, cell_height),
-        DockLayout::SideBySide => source_index + steps(dx, cell_width),
-        DockLayout::Grid => {
-            // A grid drag has to track both axes, and a sideways drag off
-            // either edge is *not* a wrap onto the neighbouring row — the
-            // user dragged into empty space, so nothing is targeted.
-            let column = source_index % columns + steps(dx, cell_width);
-            let row = source_index / columns + steps(dy, cell_height);
-            if column < 0 || column >= columns || row < 0 {
-                return None;
-            }
-            row * columns + column
-        }
-    };
-
-    if target == source_index || target < 0 || target >= count {
+    let top = |i: usize| heights[..i].iter().sum::<f64>();
+    let place = top(source) + dy;
+    let last = heights.len() - 1;
+    if place < -heights[0] / 2.0 || place > top(last) + heights[last] / 2.0 {
         return None;
     }
-    usize::try_from(target).ok()
+    let distance = |i: &usize| (top(*i) - place).abs();
+    let target = (0..heights.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    (target != source).then_some(target)
 }
 
 /// Move dock `source` to position `target`, shifting the docks in between
@@ -1044,184 +985,6 @@ pub fn remove_channel_from_dock(docks: &mut [Vec<String>], dock: usize, channel:
     true
 }
 
-/// What content a worksheet dock renders. Parallel to `main.rs`'s
-/// `AppState::dock_channels` (same index, same length always) rather than
-/// folded into `Vec<Vec<String>>` itself, so every existing
-/// `dock_channels`-mutating function above (`reorder_docks`,
-/// `merge_docks`, …) keeps working with plain channel-name lists, unaware
-/// dock kinds exist at all — `main.rs` applies the same index operation to
-/// both vectors in lockstep instead.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum DockKind {
-    #[default]
-    TimeSeries,
-    /// A g-g friction circle scatter — see [`build_gg_scatter_plot`]. The
-    /// two channel names are kept here (rather than re-resolved from
-    /// `dock_channels[i]` every time) so the dock's title and channel
-    /// resolution stay unambiguous even though `dock_channels[i]` for this
-    /// kind holds the same two names in `[lat, long]` order.
-    GgCircle {
-        lat_channel: String,
-        long_channel: String,
-    },
-}
-
-/// Standard gravity, m/s², used to convert an acceleration channel's raw
-/// values into g (see [`build_gg_scatter_plot`]'s unit handling).
-const STANDARD_GRAVITY: f64 = 9.806_65;
-
-/// Candidate lateral-g channel names, checked in order, same shape/spirit
-/// as [`DEFAULT_DOCK_ROLES`]: ACR/ACC's `g_force_x`, TDA-style `G Force
-/// Lat`, and iRacing's `LatAccel`/`GForceX`.
-///
-/// Deliberately excludes RBR/NGP's `vecLinearAccelerationCar.*`/
-/// `vecRelativeLinearAcceleration.*` — real-capture investigation found
-/// those channels reading implausible magnitudes (on the order of 3000)
-/// suggesting an unresolved unit/scale bug in that exporter. Not safe to
-/// plot as g until that's separately investigated; see the "Follow-up
-/// roadmap" note in PROJECT_PLAN.md.
-const LAT_G_CANDIDATES: &[&str] = &["g_force_x", "G Force Lat", "LatAccel", "GForceX"];
-
-/// Candidate longitudinal-g channel names — see [`LAT_G_CANDIDATES`].
-const LONG_G_CANDIDATES: &[&str] = &["g_force_y", "G Force Long", "LongAccel", "GForceY"];
-
-/// Resolve `(lat_channel_name, long_channel_name)` for a new g-g circle
-/// dock, or `None` if `session` has neither a recognized lateral nor
-/// longitudinal g-force channel name (see [`LAT_G_CANDIDATES`]/
-/// [`LONG_G_CANDIDATES`]). Both must resolve — a one-sided g-g circle
-/// isn't meaningful — so callers (see `main.rs`'s "Add g-g circle dock"
-/// handler) can show one clear failure message instead of guessing which
-/// axis was missing.
-#[must_use]
-pub fn resolve_gg_channel_names(session: &sde_core::Session) -> Option<(String, String)> {
-    let lat = LAT_G_CANDIDATES
-        .iter()
-        .find(|name| session.channels.contains_key(**name))?;
-    let long = LONG_G_CANDIDATES
-        .iter()
-        .find(|name| session.channels.contains_key(**name))?;
-    Some(((*lat).to_string(), (*long).to_string()))
-}
-
-/// The minimum half-width (in g) the g-g scatter's axes ever scale to,
-/// even if every sample in `ranges` falls well inside it — so a mild
-/// session (never braking/cornering anywhere near the car's actual grip
-/// limit) doesn't render as a speck in the middle of the plot.
-const MIN_GG_EXTENT_G: f64 = 1.5;
-
-/// Points and reference circle for a g-g friction circle dock: the car's
-/// (lateral-g, longitudinal-g) trace over `ranges`, plus a fixed
-/// reference circle at 1g so the driver can see how much of the
-/// available grip is actually being used. Built by
-/// [`build_gg_scatter_plot`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct GgScatterPlot {
-    pub trace_commands: String,
-    pub reference_circle_commands: String,
-    pub view_width: f64,
-    pub view_height: f64,
-}
-
-/// An SVG-path-style circle of radius `1g` (scaled the same way
-/// [`build_gg_scatter_plot`] scales its trace, via `scale`/`view_width`/
-/// `view_height`), approximated as a many-sided polygon — Slint's `Path`
-/// element takes the same `M`/`L` command syntax already used everywhere
-/// else in this module, so a true arc command isn't needed for something
-/// this size to read as a smooth circle.
-fn unit_circle_commands(scale: f64, view_width: f64, view_height: f64) -> String {
-    const SEGMENTS: usize = 64;
-    let (cx, cy) = (view_width / 2.0, view_height / 2.0);
-    let mut commands = String::new();
-    for i in 0..=SEGMENTS {
-        let theta = 2.0 * std::f64::consts::PI * (i as f64) / (SEGMENTS as f64);
-        let x = cx + theta.cos() * scale;
-        let y = cy - theta.sin() * scale;
-        let _ = if i == 0 {
-            write!(commands, "M {x} {y} ")
-        } else {
-            write!(commands, "L {x} {y} ")
-        };
-    }
-    commands
-}
-
-/// Build a g-g friction circle scatter: `lat_channel`/`long_channel`'s
-/// values (converted to g based on each channel's `units`) over `ranges`, plotted as
-/// one (lateral-g, longitudinal-g) point per sample of `lat_channel`,
-/// paired against `long_channel`'s value at that same timecode (via
-/// [`value_at`] — the two channels don't need identical timecodes, only
-/// to come from the same session).
-///
-/// Scaled with **equal** x/y scale (never independent stretch — a circle
-/// must stay a circle) to the larger of the data's own extent or
-/// [`MIN_GG_EXTENT_G`], so the plot is always square-scaled regardless of
-/// `view_width`/`view_height`'s own aspect ratio (the caller is expected
-/// to render with `fit: contain`, matching that).
-///
-/// Returns `None` if `ranges` is empty or no sample of `lat_channel` in
-/// any range has a paired `long_channel` value.
-#[must_use]
-pub fn build_gg_scatter_plot(
-    lat_channel: &Channel,
-    long_channel: &Channel,
-    ranges: &[(f64, f64)],
-    view_width: f64,
-    view_height: f64,
-) -> Option<GgScatterPlot> {
-    if ranges.is_empty() {
-        return None;
-    }
-
-    let g_factor = |units: &str| match units {
-        "m/s^2" | "m/s/s" => 1.0 / STANDARD_GRAVITY,
-        _ => 1.0,
-    };
-    let lat_factor = g_factor(&lat_channel.units);
-    let long_factor = g_factor(&long_channel.units);
-
-    let points: Vec<(f64, f64)> = ranges
-        .iter()
-        .flat_map(|&(start, end)| {
-            decimate_for_display(windowed_samples(lat_channel, start, end), view_width)
-                .into_iter()
-                .filter_map(|(t, lat_v)| {
-                    value_at(long_channel, t)
-                        .map(|long_v| (lat_v * lat_factor, long_v * long_factor))
-                })
-        })
-        .collect();
-
-    if points.is_empty() {
-        return None;
-    }
-
-    let data_extent = points
-        .iter()
-        .flat_map(|&(x, y)| [x.abs(), y.abs()])
-        .fold(0.0_f64, f64::max);
-    let extent = data_extent.max(MIN_GG_EXTENT_G);
-    let scale = view_width.min(view_height) / (2.0 * extent);
-    let (cx, cy) = (view_width / 2.0, view_height / 2.0);
-
-    let mut trace_commands = String::new();
-    for (i, &(lat_g, long_g)) in points.iter().enumerate() {
-        let x = cx + lat_g * scale;
-        let y = cy - long_g * scale;
-        let _ = if i == 0 {
-            write!(trace_commands, "M {x} {y} ")
-        } else {
-            write!(trace_commands, "L {x} {y} ")
-        };
-    }
-
-    Some(GgScatterPlot {
-        trace_commands,
-        reference_circle_commands: unit_circle_commands(scale, view_width, view_height),
-        view_width,
-        view_height,
-    })
-}
-
 /// All channel names in `session`, sorted alphabetically — the unfiltered
 /// list backing the channel search/picker.
 #[must_use]
@@ -1249,8 +1012,8 @@ pub fn filter_channel_names(names: &[String], query: &str) -> Vec<String> {
 /// always correspond for `i >= 1`.
 ///
 /// A session with exactly one lap — a single continuous stage/hillclimb
-/// run, not a lap-timed circuit (see PROJECT_PLAN.md's "UI/UX direction"
-/// design note, principle 4: "Run", not "Lap", as the primary unit) —
+/// run, not a lap-timed circuit (see PROJECT_PLAN.md's UI principle 4:
+/// "Run", not "Lap", as the primary unit) —
 /// gets one label, `"Full Run (…s)"`, instead of the redundant `["All",
 /// "Lap 1 (…s)"]` pair a lap-assuming picker would show for the exact
 /// same range twice. `index 0` still means "the whole session" either
@@ -1627,32 +1390,6 @@ mod tests {
     }
 
     #[test]
-    fn gridline_values_normal_case_is_evenly_spaced_top_to_bottom() {
-        assert_eq!(
-            gridline_values(0.0, 30.0, 4),
-            vec![
-                (0.0, 30.0),
-                (1.0 / 3.0, 20.0),
-                (2.0 / 3.0, 10.0),
-                (1.0, 0.0)
-            ]
-        );
-    }
-
-    #[test]
-    fn gridline_values_empty_for_zero_count() {
-        assert_eq!(gridline_values(0.0, 30.0, 0), Vec::new());
-    }
-
-    #[test]
-    fn gridline_values_degenerate_range_repeats_the_same_value() {
-        assert_eq!(
-            gridline_values(5.0, 5.0, 3),
-            vec![(0.0, 5.0), (0.5, 5.0), (1.0, 5.0)]
-        );
-    }
-
-    #[test]
     fn is_full_zoom_detects_the_unzoomed_window() {
         assert!(is_full_zoom((0.0, 1.0)));
         assert!(!is_full_zoom((0.1, 1.0)));
@@ -1820,6 +1557,25 @@ mod tests {
             assert_eq!(gesture.feed(-0.3, 0.3), (0.0, 0.0));
         }
         assert_eq!(gesture.axis(), None);
+    }
+
+    #[test]
+    fn zoom_between_takes_either_order_and_keeps_a_minimum() {
+        assert_eq!(zoom_between(0.75, 0.25), (0.25, 0.75));
+        let (from, to) = zoom_between(1.0, 1.0);
+        assert!((to - from - MIN_ZOOM_WIDTH).abs() < 1e-9 && to <= 1.0);
+    }
+
+    #[test]
+    fn a_distance_that_starts_again_is_no_axis() {
+        let mut distance = distance_channel();
+        distance.timecodes = vec![0.0, 1.0, 2.0, 3.0];
+        distance.values = vec![0.0, 500.0, 0.0, 600.0];
+        assert!(!only_moves_forward(&distance, (0.0, 3.0)));
+        assert!(only_moves_forward(&distance, (2.0, 3.0)));
+        assert!(!only_moves_forward(&distance, (5.0, 6.0)));
+        distance.values = vec![0.0; 4];
+        assert!(!only_moves_forward(&distance, (0.0, 3.0)));
     }
 
     #[test]
@@ -2174,85 +1930,32 @@ mod tests {
     }
 
     #[test]
-    fn drag_drop_target_stacked_counts_whole_rows_moved() {
-        // 4 docks stacked, 160px rows, dragging dock 1.
-        let target = |dy| drag_drop_target(DockLayout::Stacked, 1, 4, 0.0, dy, 400.0, 160.0);
+    fn drag_drop_target_counts_whole_rows_moved() {
+        // 4 docks, 160px rows, dragging dock 1.
+        let target = |dy| drag_drop_target(1, &[160.0; 4], dy);
         assert_eq!(target(160.0), Some(2));
         assert_eq!(target(-160.0), Some(0));
         assert_eq!(target(330.0), Some(3), "two rows down, plus a bit");
-        // Horizontal movement is meaningless in a single-column layout.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 1, 4, 900.0, 0.0, 400.0, 160.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_is_none_for_a_drag_too_short_to_leave_its_own_cell() {
         // This is what makes a plain click on the drag handle harmless.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 1, 4, 0.0, 3.0, 400.0, 160.0),
-            None
-        );
-        assert_eq!(
-            drag_drop_target(DockLayout::SideBySide, 1, 4, -5.0, 0.0, 200.0, 400.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_clamps_to_the_docks_that_exist() {
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 2, 3, 0.0, 800.0, 400.0, 160.0),
-            None,
-            "dragging below the last dock targets nothing"
-        );
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 0, 3, 0.0, -800.0, 400.0, 160.0),
-            None,
-            "dragging above the first dock targets nothing"
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_side_by_side_counts_whole_columns_moved() {
-        let target = |dx| drag_drop_target(DockLayout::SideBySide, 0, 3, dx, 0.0, 200.0, 400.0);
-        assert_eq!(target(200.0), Some(1));
-        assert_eq!(target(420.0), Some(2));
-        assert_eq!(target(-200.0), None);
-    }
-
-    #[test]
-    fn drag_drop_target_grid_tracks_both_axes() {
-        // 5 docks in a 2-wide grid (rows 0,1,2), 300x200 cells, dragging
-        // dock 1 (row 0, col 1).
-        let target = |dx, dy| drag_drop_target(DockLayout::Grid, 1, 5, dx, dy, 300.0, 200.0);
-        assert_eq!(target(-300.0, 0.0), Some(0));
-        assert_eq!(target(0.0, 200.0), Some(3));
-        assert_eq!(target(-300.0, 400.0), Some(4));
-    }
-
-    #[test]
-    fn drag_drop_target_grid_does_not_wrap_off_the_edge_onto_another_row() {
-        // Dock 1 is in the right-hand column; dragging further right is
-        // empty space, not dock 2 (which is the *next row's* left cell).
-        assert_eq!(
-            drag_drop_target(DockLayout::Grid, 1, 5, 300.0, 0.0, 300.0, 200.0),
-            None
-        );
-        assert_eq!(
-            drag_drop_target(DockLayout::Grid, 0, 5, -300.0, 0.0, 300.0, 200.0),
-            None
-        );
-    }
-
-    #[test]
-    fn drag_drop_target_rejects_a_degenerate_cell_size() {
+        assert_eq!(target(3.0), None);
+        // Beyond the first and last dock there is nothing.
+        assert_eq!(target(800.0), None);
+        assert_eq!(target(-800.0), None);
         // Before the first layout pass a dock can report zero size.
-        assert_eq!(
-            drag_drop_target(DockLayout::Stacked, 0, 3, 0.0, 100.0, 0.0, 0.0),
-            None
-        );
+        assert_eq!(drag_drop_target(0, &[0.0; 3], 100.0), None);
+        assert_eq!(drag_drop_target(3, &[160.0; 3], -160.0), None);
+    }
+
+    #[test]
+    fn drag_drop_target_allows_for_collapsed_docks() {
+        // Tops at 0, 160, 184 and 208.
+        let target = |source, dy| drag_drop_target(source, &[160.0, 24.0, 24.0, 160.0], dy);
+        assert_eq!(target(0, 160.0), Some(1));
+        assert_eq!(target(0, 190.0), Some(2));
+        assert_eq!(target(1, 24.0), Some(2));
+        assert_eq!(target(1, -100.0), Some(0));
+        assert_eq!(target(1, 5.0), None);
+        assert_eq!(target(3, -24.0), Some(2));
     }
 
     /// Three single-channel docks, for the reorder/merge tests below.
@@ -2392,14 +2095,6 @@ mod tests {
         assert_eq!(docks, before);
     }
 
-    #[test]
-    fn dock_layout_from_index_maps_the_slint_layout_mode_ints() {
-        assert_eq!(DockLayout::from_index(0), DockLayout::Stacked);
-        assert_eq!(DockLayout::from_index(1), DockLayout::SideBySide);
-        assert_eq!(DockLayout::from_index(2), DockLayout::Grid);
-        assert_eq!(DockLayout::from_index(-1), DockLayout::Stacked);
-    }
-
     /// End-to-end sanity check against the real synthetic fixture used by
     /// `sde-motec`/`sde-core`'s own tests, rather than only synthetic
     /// in-memory data.
@@ -2462,146 +2157,5 @@ mod tests {
 
         let varying = channel(true);
         assert!(channel_has_data(&varying));
-    }
-
-    #[test]
-    fn resolve_gg_channel_names_prefers_acr_style_names() {
-        let session = session_with(vec![stub_channel("g_force_x"), stub_channel("g_force_y")]);
-        assert_eq!(
-            resolve_gg_channel_names(&session),
-            Some(("g_force_x".to_string(), "g_force_y".to_string()))
-        );
-    }
-
-    #[test]
-    fn resolve_gg_channel_names_falls_back_to_iracing_names() {
-        let session = session_with(vec![stub_channel("LatAccel"), stub_channel("LongAccel")]);
-        assert_eq!(
-            resolve_gg_channel_names(&session),
-            Some(("LatAccel".to_string(), "LongAccel".to_string()))
-        );
-    }
-
-    #[test]
-    fn resolve_gg_channel_names_none_when_only_one_axis_present() {
-        let session = session_with(vec![stub_channel("LatAccel")]);
-        assert_eq!(resolve_gg_channel_names(&session), None);
-    }
-
-    #[test]
-    fn resolve_gg_channel_names_excludes_the_buggy_rbr_ngp_names() {
-        let session = session_with(vec![
-            stub_channel("vecLinearAccelerationCar.x"),
-            stub_channel("vecLinearAccelerationCar.y"),
-        ]);
-        assert_eq!(resolve_gg_channel_names(&session), None);
-    }
-
-    fn gg_channel(units: &str, values: Vec<f64>) -> Channel {
-        let timecodes = (0..values.len()).map(|i| i as f64 * 10.0).collect();
-        Channel {
-            name: "gg".into(),
-            units: units.into(),
-            dec_pts: 3,
-            interpolate: true,
-            timecodes,
-            values,
-        }
-    }
-
-    #[test]
-    fn build_gg_scatter_plot_converts_meters_per_second_squared_to_g() {
-        let lat = gg_channel("m/s^2", vec![STANDARD_GRAVITY, -STANDARD_GRAVITY]);
-        let long = gg_channel("m/s^2", vec![0.0, 0.0]);
-        let plot = build_gg_scatter_plot(&lat, &long, &[(0.0, 10.0)], 1000.0, 1000.0).unwrap();
-        // 1g of lateral accel with MIN_GG_EXTENT_G's 1.5g half-width scale
-        // should land noticeably off-center, not squashed to a speck.
-        assert!(plot.trace_commands.starts_with("M "));
-        assert!(plot.trace_commands.contains("L "));
-    }
-
-    #[test]
-    fn build_gg_scatter_plot_already_in_g_is_passed_through() {
-        let lat = gg_channel("g", vec![1.0]);
-        let long = gg_channel("g", vec![0.0]);
-        let plot = build_gg_scatter_plot(&lat, &long, &[(0.0, 0.0)], 1000.0, 1000.0).unwrap();
-        // scale = 500 / 1.5 (data extent 1.0 < MIN_GG_EXTENT_G); x = 500 + 1.0*scale.
-        let scale = 1000.0_f64.min(1000.0) / (2.0 * MIN_GG_EXTENT_G);
-        assert!(plot
-            .trace_commands
-            .contains(&format!("M {} 500", 500.0 + scale)));
-    }
-
-    #[test]
-    fn build_gg_scatter_plot_extent_grows_past_the_minimum_for_hard_data() {
-        // 3g lateral spike should widen the scale beyond MIN_GG_EXTENT_G's
-        // implied one, i.e. shrink the reference (1g) circle's radius
-        // below what a mild session would draw it at.
-        let mild_lat = gg_channel("g", vec![0.5]);
-        let mild_long = gg_channel("g", vec![0.0]);
-        let mild =
-            build_gg_scatter_plot(&mild_lat, &mild_long, &[(0.0, 0.0)], 1000.0, 1000.0).unwrap();
-
-        let hard_lat = gg_channel("g", vec![3.0]);
-        let hard_long = gg_channel("g", vec![0.0]);
-        let hard =
-            build_gg_scatter_plot(&hard_lat, &hard_long, &[(0.0, 0.0)], 1000.0, 1000.0).unwrap();
-
-        // Both reference circles start with "M <cx + scale> <cy>"; the
-        // harder session's scale (and so its reference circle's drawn
-        // radius) must be smaller.
-        assert_ne!(
-            mild.reference_circle_commands,
-            hard.reference_circle_commands
-        );
-    }
-
-    #[test]
-    fn build_gg_scatter_plot_none_for_empty_ranges() {
-        let lat = gg_channel("g", vec![1.0]);
-        let long = gg_channel("g", vec![0.0]);
-        assert!(build_gg_scatter_plot(&lat, &long, &[], 1000.0, 1000.0).is_none());
-    }
-
-    /// Regression guard against silently plotting a raw-unit bug the way
-    /// RBR/NGP's `vecLinearAccelerationCar.*` does (see
-    /// `LAT_G_CANDIDATES`'s doc comment) — resolves the real iRacing
-    /// `LatAccel`/`LongAccel` channels from a real capture and asserts the
-    /// converted values land within a generous but still bug-catching
-    /// bound. ±20g comfortably covers this fixture's genuine crash-impact
-    /// spike (observed up to ~15g) while still catching anything on the
-    /// order of RBR/NGP's ~3000-magnitude bug.
-    #[test]
-    fn build_gg_scatter_plot_against_real_ibt_fixture_stays_in_a_sane_g_range() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
-            "../../.sample-data/iRacing/Hell RX/Ford_Fiesta_RS_WRC/fordfiestarswrc_lankebanen hellrx 2026-07-27 21-04-21.ibt",
-        );
-        let Ok(session) = sde_core::Session::load_ibt(&path) else {
-            eprintln!("skipping: real .ibt fixture not available at {path:?}");
-            return;
-        };
-
-        let (lat_name, long_name) =
-            resolve_gg_channel_names(&session).expect("fixture has LatAccel/LongAccel");
-        assert_eq!(lat_name, "LatAccel");
-        assert_eq!(long_name, "LongAccel");
-        let lat = &session.channels[&lat_name];
-        let long = &session.channels[&long_name];
-        assert_eq!(lat.units, "m/s^2");
-        assert_eq!(long.units, "m/s^2");
-
-        let (start, end) = session_time_range(&session);
-        // Exercises the exact code path a real g-g circle dock renders
-        // through, not just the unit-conversion math in isolation.
-        assert!(build_gg_scatter_plot(lat, long, &[(start, end)], 1000.0, 1000.0).is_some());
-
-        let to_g = |v: f64| v / STANDARD_GRAVITY;
-        for &raw in lat.values.iter().chain(long.values.iter()) {
-            let g = to_g(raw);
-            assert!(
-                g.abs() < 20.0,
-                "implausible g value {g} in LatAccel/LongAccel — possible raw-unit bug"
-            );
-        }
     }
 }

@@ -123,6 +123,8 @@ pub struct Setup {
     /// filled in by whoever has that context (the replay `.ini`, or the
     /// user).
     pub car: Option<String>,
+    /// The stage it was saved for, where the file says so.
+    pub stage: Option<String>,
     pub groups: Vec<SetupGroup>,
 }
 

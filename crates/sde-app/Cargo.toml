@@ -3,7 +3,7 @@ name = "sde-app"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-description = "Slint GUI shell (milestone 3): load a MoTeC .ld file, plot one channel, drag a time cursor. The ONLY crate in the workspace allowed to depend on Slint."
+description = "Slint GUI: telemetry worksheets, lap comparison and setup sheets. The only crate in the workspace allowed to depend on Slint."
 build = "build.rs"
 
 [lib]
@@ -15,11 +15,24 @@ name = "sde-app"
 path = "src/main.rs"
 
 [dependencies]
+sde-analysis = { path = "../sde-analysis" }
+sde-assistant = { path = "../sde-assistant" }
 sde-core = { path = "../sde-core" }
+sde-gis = { path = "../sde-gis" }
 sde-rbr = { path = "../sde-formats/rbr" }
 sde-setup = { path = "../sde-setup" }
+sde-viz = { path = "../sde-viz" }
 slint = "1.17"
 rfd = "0.18"
 
 [build-dependencies]
 slint-build = "1.17"
+
+# Load fontconfig when the app starts, so that building needs no fontconfig
+# headers. Slint uses this crate; it is here only to turn the feature on, for the
+# app and for Slint's compiler.
+[target.'cfg(target_os = "linux")'.dependencies]
+fontique = { version = "0.10", default-features = false, features = ["fontconfig-dlopen"] }
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+fontique = { version = "0.10", default-features = false, features = ["fontconfig-dlopen"] }
