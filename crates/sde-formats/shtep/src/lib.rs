@@ -40,6 +40,7 @@ pub struct ShtepChannel {
     pub interpolate: bool,
     /// Sample timecodes in milliseconds — `Time_s * 1000`, shared
     /// (uniform) across every channel in a `shtep` file, same as IBT.
+    /// Strictly increasing.
     pub timecodes: Vec<f64>,
     pub values: Vec<f64>,
 }
@@ -191,6 +192,10 @@ pub fn parse_str(
 /// rows out of tens of thousands, that shouldn't cost every other sample
 /// in an otherwise good file. There's no way to tell which of a bad row's
 /// fields are trustworthy, so nothing from it is salvaged.
+///
+/// Rows whose `Time_s` is not finite or breaks the time order are dropped in
+/// the same way (see [`in_time_order`]), since lookups expect sorted times.
+/// `SCHEMA.md` keeps `Time_s` increasing through pauses and rewinds.
 fn parse_tsv(text: &str, file_name: &str) -> Result<Vec<ShtepChannel>, ShtepError> {
     let mut lines = text.lines();
     let header_line = lines.next().ok_or_else(|| ShtepError::EmptyFile {
@@ -204,10 +209,11 @@ fn parse_tsv(text: &str, file_name: &str) -> Result<Vec<ShtepChannel>, ShtepErro
         });
     }
 
-    // One (timecode, value) pair per non-empty cell; index 0 (`Time_s`)
-    // stays empty and is skipped below, since it becomes every other
-    // channel's own `timecodes` rather than a channel of its own.
-    let mut columns: Vec<Vec<(f64, f64)>> = vec![Vec::new(); headers.len()];
+    // One (row, value) pair per non-empty cell; index 0 (`Time_s`) stays
+    // empty and is skipped below, since it becomes every other channel's own
+    // `timecodes` rather than a channel of its own.
+    let mut columns: Vec<Vec<(usize, f64)>> = vec![Vec::new(); headers.len()];
+    let mut times: Vec<f64> = Vec::new();
 
     for (row_idx, line) in lines.enumerate() {
         // 1-indexed, plus one for the header row already consumed above.
@@ -221,6 +227,11 @@ fn parse_tsv(text: &str, file_name: &str) -> Result<Vec<ShtepChannel>, ShtepErro
             continue;
         };
         let time_ms = time_s * 1000.0;
+        if !time_ms.is_finite() {
+            continue;
+        }
+        let row = times.len();
+        times.push(time_ms);
 
         for (col_idx, field) in fields.iter().enumerate().skip(1) {
             if field.is_empty() {
@@ -232,17 +243,25 @@ fn parse_tsv(text: &str, file_name: &str) -> Result<Vec<ShtepChannel>, ShtepErro
                 column: headers[col_idx].to_string(),
                 value: (*field).to_string(),
             })?;
-            columns[col_idx].push((time_ms, value));
+            // `NaN` and `inf` parse: a missing reading, which keeps its
+            // place so that channels stay aligned.
+            let value = if value.is_finite() { value } else { f64::NAN };
+            columns[col_idx].push((row, value));
         }
     }
 
+    let keep = in_time_order(&times);
     let channels = headers
         .into_iter()
         .zip(columns)
         .skip(1) // Time_s itself becomes `timecodes`, not a channel.
         .map(|(name, pairs)| {
             let (unit, interpolate, dec_pts) = channel_meta(name);
-            let (timecodes, values): (Vec<f64>, Vec<f64>) = pairs.into_iter().unzip();
+            let (timecodes, values): (Vec<f64>, Vec<f64>) = pairs
+                .into_iter()
+                .filter(|&(row, _)| keep[row])
+                .map(|(row, value)| (times[row], value))
+                .unzip();
             ShtepChannel {
                 name: name.to_string(),
                 unit,
@@ -255,6 +274,32 @@ fn parse_tsv(text: &str, file_name: &str) -> Result<Vec<ShtepChannel>, ShtepErro
         .collect();
 
     Ok(channels)
+}
+
+/// Which rows to keep so that time strictly increases: the longest such run
+/// of `times`. A time that steps back or repeats is dropped, and so is one
+/// far ahead of its neighbours, which must not discard every row after it.
+/// Longer gaps, as a pause leaves, stay.
+fn in_time_order(times: &[f64]) -> Vec<bool> {
+    // `ends[k]` is the row ending the best run of `k + 1` rows found so far.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::with_capacity(times.len());
+    for (row, &time) in times.iter().enumerate() {
+        let k = ends.partition_point(|&end| times[end] < time);
+        previous.push(k.checked_sub(1).map(|k| ends[k]));
+        match ends.get_mut(k) {
+            Some(end) => *end = row,
+            None => ends.push(row),
+        }
+    }
+
+    let mut keep = vec![false; times.len()];
+    let mut next = ends.last().copied();
+    while let Some(row) = next {
+        keep[row] = true;
+        next = previous[row];
+    }
+    keep
 }
 
 /// `(unit, interpolate, dec_pts)` for a `.tsv` header name, derived from
@@ -403,6 +448,43 @@ mod tests {
         let speed = file.channel("Speed_kmh").unwrap();
         assert_eq!(speed.timecodes, vec![30.0]);
         assert_eq!(speed.values, vec![2.0]);
+    }
+
+    #[test]
+    fn rows_out_of_time_order_are_dropped_from_every_channel_alike() {
+        // A time that is not a number, a repeated row, one far ahead, which
+        // must not take the rest of the file with it, and one that steps back.
+        let tsv = "Time_s\tSpeed_kmh\tRPM\n\
+                   0.00\t0\t10\n\
+                   NaN\t1\t11\n\
+                   0.01\t2\t12\n\
+                   inf\t3\t13\n\
+                   0.01\t2\t12\n\
+                   900\t4\t14\n\
+                   0.02\t5\t15\n\
+                   0.03\t6\t16\n\
+                   0.015\t7\t17\n\
+                   5.00\t8\t18\n";
+        let file = parse_str(tsv, VALID_SIDECAR, "test.tsv").unwrap();
+        let speed = file.channel("Speed_kmh").unwrap();
+        let rpm = file.channel("RPM").unwrap();
+        assert_eq!(speed.timecodes, vec![0.0, 10.0, 20.0, 30.0, 5000.0]);
+        assert_eq!(rpm.timecodes, speed.timecodes);
+        assert_eq!(speed.values, vec![0.0, 2.0, 5.0, 6.0, 8.0]);
+        assert_eq!(rpm.values, vec![10.0, 12.0, 15.0, 16.0, 18.0]);
+    }
+
+    #[test]
+    fn a_value_that_is_not_finite_keeps_its_place_as_missing() {
+        let tsv = "Time_s\tSpeed_kmh\n0.00\tinf\n0.01\tNaN\n0.02\t3\n";
+        let file = parse_str(tsv, VALID_SIDECAR, "test.tsv").unwrap();
+        let speed = file.channel("Speed_kmh").unwrap();
+        assert_eq!(speed.timecodes, vec![0.0, 10.0, 20.0]);
+        assert!(
+            speed.values[0].is_nan() && speed.values[1].is_nan(),
+            "{speed:?}"
+        );
+        assert_eq!(speed.values[2], 3.0);
     }
 
     #[test]

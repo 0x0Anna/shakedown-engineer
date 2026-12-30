@@ -262,3 +262,15 @@ fn a_huge_recovery_count_is_limited_by_the_keys_present() {
     assert_eq!(info.recovery_spots[0].penalty_secs, Some(35.0));
     assert_eq!(info.recovery_spots[1].position_m, Some(120.5));
 }
+
+#[test]
+fn numbers_that_are_not_finite_are_treated_as_absent() {
+    let info = parse_replay_ini_str(
+        "[Replay]\nFinishTimeSecs = inf\nAvgSpeedKPH = NaN\n\
+         [RunkiSpots]\nCount = 1\nR1Typ = C4H\nR1Pos = inf\nR1Tim = NaN\n",
+    );
+    assert_eq!(info.result.finish_time_secs, None);
+    assert_eq!(info.result.avg_speed_kph, None);
+    assert_eq!(info.recovery_spots[0].position_m, None);
+    assert_eq!(info.recovery_spots[0].penalty_secs, None);
+}

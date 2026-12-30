@@ -647,15 +647,20 @@ fn laps_from_lap_number_channel(channels: &HashMap<String, Channel>) -> Option<V
     }
 
     let mut boundaries = vec![0.0_f64];
-    for b in 1..n {
+    let mut previous = None;
+    for (&t, &lap) in lap_number.timecodes.iter().zip(&lap_number.values) {
+        // A missing reading is NaN, which differs from everything.
+        if !lap.is_finite() {
+            continue;
+        }
         // Lap numbers are integer-valued floats, so exact comparison is
         // correct here, not a missing-epsilon bug — same rationale as
         // `laps_from_lap_channel` above.
         #[allow(clippy::float_cmp)]
-        let lap_changed = lap_number.values[b] != lap_number.values[b - 1];
-        if lap_changed {
-            boundaries.push(lap_number.timecodes[b]);
+        if previous.is_some_and(|p| p != lap) {
+            boundaries.push(t);
         }
+        previous = Some(lap);
     }
     boundaries.push(*lap_number.timecodes.last()?);
 
@@ -727,6 +732,21 @@ fn build_metadata(m: &sde_motec::LdMetadata) -> HashMap<String, String> {
 #[cfg(test)]
 mod lap_channel_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_lap_number_does_not_start_a_lap() {
+        let mut lap = test_util::channel(
+            "LapNumber",
+            "",
+            &[0.0, 10.0, 20.0, 30.0, 40.0],
+            &[1.0, f64::NAN, 1.0, f64::NAN, 2.0],
+        );
+        lap.interpolate = false;
+        let channels = HashMap::from([(lap.name.clone(), lap)]);
+        let laps = laps_from_lap_number_channel(&channels).expect("LapNumber present");
+        assert_eq!(laps.len(), 2, "{laps:?}");
+        assert_eq!(laps[1].start_time, 40.0);
+    }
 
     fn channels(
         lap: &[f64],

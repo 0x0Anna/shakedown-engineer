@@ -222,6 +222,7 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
     let ini = Ini::parse(text);
 
     let s = |key: &str| ini.get_nonempty(REPLAY, key).map(ToString::to_string);
+    let number = |key: &str| finite(&ini, REPLAY, key);
 
     let extra = ini
         .section(REPLAY)
@@ -250,8 +251,8 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
             rsf_car_id: ini.get_parsed(REPLAY, "RSFCarID"),
         },
         result: ResultInfo {
-            finish_time_secs: ini.get_parsed(REPLAY, "FinishTimeSecs"),
-            avg_speed_kph: ini.get_parsed(REPLAY, "AvgSpeedKPH"),
+            finish_time_secs: number("FinishTimeSecs"),
+            avg_speed_kph: number("AvgSpeedKPH"),
             rally_type: s("RallyType"),
             rally_name: s("RallyName"),
         },
@@ -274,6 +275,13 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
         recovery_section_present: ini.has_section(RUNKI_SPOTS),
         extra,
     }
+}
+
+/// A number that can be added up: `NaN` and `inf` parse, but count as absent
+/// like any other unreadable value.
+fn finite(ini: &Ini, section: &str, key: &str) -> Option<f64> {
+    ini.get_parsed::<f64>(section, key)
+        .filter(|v| v.is_finite())
 }
 
 /// Read the `[RunkiSpots]` section: a `Count`, then `R1Typ`/`R1Pos`/`R1Tim`
@@ -303,8 +311,8 @@ fn parse_recovery_spots(ini: &Ini) -> Vec<RecoverySpot> {
         .map(|i| {
             (
                 ini.get_nonempty(RUNKI_SPOTS, &format!("R{i}Typ")),
-                ini.get_parsed::<f64>(RUNKI_SPOTS, &format!("R{i}Pos")),
-                ini.get_parsed::<f64>(RUNKI_SPOTS, &format!("R{i}Tim")),
+                finite(ini, RUNKI_SPOTS, &format!("R{i}Pos")),
+                finite(ini, RUNKI_SPOTS, &format!("R{i}Tim")),
             )
         })
         .filter(|(kind, pos, tim)| kind.is_some() || pos.is_some() || tim.is_some())

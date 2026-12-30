@@ -91,7 +91,8 @@ pub struct AcrChannel {
     pub dec_pts: i16,
     pub interpolate: bool,
     /// Sample timecodes in milliseconds — the `Time` column (seconds) *
-    /// 1000, same convention as `sde-shtep`/`sde-ibt`.
+    /// 1000, same convention as `sde-shtep`/`sde-ibt`. Strictly increasing,
+    /// with a gap where the game was paused.
     pub timecodes: Vec<f64>,
     pub values: Vec<f64>,
 }
@@ -197,10 +198,11 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
     })?;
     let units = split_quoted_row(units_line);
 
-    // One (timecode, value) pair per data-row cell; index 0 ("Time")
-    // stays empty and is skipped below, since it becomes every channel's
-    // own `timecodes` rather than a channel of its own.
-    let mut columns: Vec<Vec<(f64, f64)>> = vec![Vec::new(); names.len()];
+    // One (row, value) pair per data-row cell; index 0 ("Time") stays empty
+    // and is skipped below, since it becomes every channel's own `timecodes`
+    // rather than a channel of its own.
+    let mut columns: Vec<Vec<(usize, f64)>> = vec![Vec::new(); names.len()];
+    let mut times: Vec<f64> = Vec::new();
 
     for line in lines {
         if line.is_empty() {
@@ -222,6 +224,11 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
             continue;
         };
         let time_ms = time_s * 1000.0;
+        if !time_ms.is_finite() {
+            continue;
+        }
+        let row = times.len();
+        times.push(time_ms);
 
         for (col_idx, field) in fields.iter().enumerate().skip(1) {
             // Blank means no reading (e.g. no graphics-page data yet for
@@ -234,10 +241,14 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
                 column: names[col_idx].clone(),
                 value: field.clone(),
             })?;
-            columns[col_idx].push((time_ms, value));
+            // `NaN` and `inf` parse: a missing reading, which keeps its
+            // place so that channels stay aligned.
+            let value = if value.is_finite() { value } else { f64::NAN };
+            columns[col_idx].push((row, value));
         }
     }
 
+    let keep = in_time_order(&times);
     let channels = names
         .iter()
         .enumerate()
@@ -245,7 +256,11 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
         .map(|(i, name)| {
             let unit = units.get(i).cloned().unwrap_or_default();
             let interpolate = is_continuous(name);
-            let (timecodes, values): (Vec<f64>, Vec<f64>) = columns[i].iter().copied().unzip();
+            let (timecodes, values): (Vec<f64>, Vec<f64>) = columns[i]
+                .iter()
+                .filter(|&&(row, _)| keep[row])
+                .map(|&(row, value)| (times[row], value))
+                .unzip();
             AcrChannel {
                 name: name.clone(),
                 unit,
@@ -257,7 +272,10 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
         })
         .collect();
 
-    let sample_rate_hz = metadata.get("Sample Rate").and_then(|v| v.parse().ok());
+    let sample_rate_hz = metadata
+        .get("Sample Rate")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|hz| hz.is_finite() && *hz > 0.0);
     let mut take = |key: &str| metadata.remove(key).unwrap_or_default();
     let venue = take("Venue");
     let vehicle = take("Vehicle");
@@ -277,6 +295,32 @@ pub fn parse_str(text: &str, file_name: impl Into<String>) -> Result<AcrFile, Ac
         channels,
         file_name,
     })
+}
+
+/// Which rows to keep so that time strictly increases: the longest such run
+/// of `times`. A time that steps back or repeats is dropped, and so is one
+/// far ahead of its neighbours, which must not discard every row after it.
+/// Longer gaps, as a pause leaves, stay.
+fn in_time_order(times: &[f64]) -> Vec<bool> {
+    // `ends[k]` is the row ending the best run of `k + 1` rows found so far.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous: Vec<Option<usize>> = Vec::with_capacity(times.len());
+    for (row, &time) in times.iter().enumerate() {
+        let k = ends.partition_point(|&end| times[end] < time);
+        previous.push(k.checked_sub(1).map(|k| ends[k]));
+        match ends.get_mut(k) {
+            Some(end) => *end = row,
+            None => ends.push(row),
+        }
+    }
+
+    let mut keep = vec![false; times.len()];
+    let mut next = ends.last().copied();
+    while let Some(row) = next {
+        keep[row] = true;
+        next = previous[row];
+    }
+    keep
 }
 
 /// Preamble keys that carry nothing about the recording beyond what
@@ -495,6 +539,55 @@ mod tests {
         let gear = file.channel("gear").unwrap();
         assert_eq!(gear.timecodes, vec![20.0]);
         assert_eq!(gear.values, vec![3.0]);
+    }
+
+    #[test]
+    fn rows_out_of_time_order_are_dropped_from_every_channel_alike() {
+        // A time that is not a number, a repeated row, one far ahead, which
+        // must not take the rest of the file with it, and one that steps back.
+        // The jump to 90 s is a pause and stays.
+        let rows: String = [
+            ("0.00", 0),
+            ("NaN", 1),
+            ("0.01", 2),
+            ("inf", 3),
+            ("0.01", 2),
+            ("900", 4),
+            ("0.02", 5),
+            ("0.03", 6),
+            ("0.015", 7),
+            ("90.0", 8),
+        ]
+        .iter()
+        .map(|(t, v)| format!("\"{t}\",\"{v}\",\"{v}\"\n"))
+        .collect();
+        let text = format!(
+            "\"Format\",\"MoTeC CSV File\"\n\"Time\",\"gear\",\"rpm\"\n\"s\",\"\",\"rpm\"\n{rows}"
+        );
+        let file = parse_str(&text, "test.csv").unwrap();
+        for channel in &file.channels {
+            assert_eq!(channel.timecodes, vec![0.0, 10.0, 20.0, 30.0, 90_000.0]);
+            assert_eq!(channel.values, vec![0.0, 2.0, 5.0, 6.0, 8.0]);
+        }
+    }
+
+    #[test]
+    fn numbers_that_are_not_finite_are_missing() {
+        let text = concat!(
+            "\"Format\",\"MoTeC CSV File\"\n",
+            "\"Sample Rate\",\"inf\",\"Hz\"\n",
+            "\"Time\",\"rpm\"\n",
+            "\"s\",\"rpm\"\n",
+            "\"0.000000\",\"inf\"\n",
+            "\"0.010000\",\"NaN\"\n",
+            "\"0.020000\",\"3\"\n",
+        );
+        let file = parse_str(text, "test.csv").unwrap();
+        assert_eq!(file.sample_rate_hz, None);
+        let rpm = file.channel("rpm").unwrap();
+        assert_eq!(rpm.timecodes, vec![0.0, 10.0, 20.0]);
+        assert!(rpm.values[0].is_nan() && rpm.values[1].is_nan(), "{rpm:?}");
+        assert_eq!(rpm.values[2], 3.0);
     }
 
     #[test]
