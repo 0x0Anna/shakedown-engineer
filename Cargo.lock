@@ -5112,6 +5112,7 @@ dependencies = [
 name = "sde-gis"
 version = "0.1.0"
 dependencies = [
+ "sde-acr",
  "sde-core",
 ]
 
