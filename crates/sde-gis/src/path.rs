@@ -621,7 +621,7 @@ mod tests {
     fn points_far_apart_have_a_direction_between_them() {
         let mut path = circle(50.0, 1.0);
         path.points = path.points.iter().step_by(20).cloned().collect();
-        path.segments = vec![0..path.points.len()];
+        path.segments[0] = 0..path.points.len();
         let (a, b) = (&path.points[3], &path.points[4]);
         assert!(b.distance_m - a.distance_m > 5.0);
         let chord = (b.y - a.y).atan2(b.x - a.x);
