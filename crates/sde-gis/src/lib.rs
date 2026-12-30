@@ -41,12 +41,14 @@
 
 mod corners;
 mod geojson;
+mod ground;
 mod overlay;
 mod path;
 mod view;
 
 pub use corners::{detect_corners, Corner, CornerOptions, Direction};
 pub use geojson::to_geojson;
+pub use ground::{Corridor, GroundBuilder, GroundMesh, GroundPoint, GroundTriangle};
 pub use overlay::{
     channel_intervals, event_overlay, value_overlay, EventSpan, OverlayRun, ValueOverlay,
 };
