@@ -375,8 +375,7 @@ fn surface(pose: &CarPose, at: &Place, contacts: Option<&[&Channel; 4]>) -> Opti
 
 /// The heights of AC Rally's four contact points, under the names its CSV and
 /// `.ld` exports give them. They are read here and not from the path, whose
-/// height in a `.ld` is `car_pos_y`: the mean of these in current exports, but
-/// the car's own position, higher up, in older ones.
+/// height is the mean of only those wheels that are on the ground.
 fn contact_heights(session: &Session) -> Option<[&Channel; 4]> {
     let find = |wheel: &str| {
         let channels = &session.channels;

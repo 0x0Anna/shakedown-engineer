@@ -222,7 +222,9 @@ fn an_ld_export_gives_the_height_of_the_ground_not_of_the_car() {
         s.channels.insert(c.name.clone(), c);
     }
     let (replay, road) = road(&s);
-    assert!(replay.path(0).unwrap().points[0].elevation_m.unwrap() > 100.5);
+    // The path is on the ground as well.
+    let start = replay.path(0).unwrap().points[0].elevation_m.unwrap();
+    assert!(close(start, 100.0, 1e-6), "{start}");
     assert_eq!(road.height_of, HeightOf::Ground);
     assert!(stations(&road).all(|s| close(s.height_m, 100.0 + 0.1 * s.x, 1e-6)));
 }

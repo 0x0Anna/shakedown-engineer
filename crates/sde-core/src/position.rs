@@ -1,8 +1,10 @@
 //! World position of the car, for formats that log one without GPS.
 //!
 //! AC Rally is Y-up: X and Z span the ground plane and Y is height, all in
-//! metres. The CSV has no car position, so it is taken as the mean of the four
-//! tyre contact points. The `.ld` export has it as `car_pos_*`, on the same axes.
+//! metres. The position is the mean of the tyre contact points of the wheels on
+//! the ground. The `.ld` export also has `car_pos_*`, on the same axes. Older
+//! exports count the zeros of wheels in the air in it, which puts the car
+//! hundreds of metres off, so it is used only without contact points.
 //!
 //! RBR (NGP) logs the car's own position with Z up, and is turned to match.
 
@@ -99,7 +101,12 @@ impl Session {
         let wheels: Vec<[&Channel; 3]> = ["FL", "FR", "RL", "RR"]
             .iter()
             .filter_map(|w| {
-                let get = |axis: &str| self.channels.get(&format!("tyre_contact_point_{w}_{axis}"));
+                let get = |axis: &str| {
+                    let csv = format!("tyre_contact_point_{w}_{axis}");
+                    let ld = format!("tyre_contact_{axis}_{}", w.to_lowercase());
+                    let channels = &self.channels;
+                    channels.get(&csv).or_else(|| channels.get(&ld))
+                };
                 Some([get("x")?, get("y")?, get("z")?])
             })
             .collect();
@@ -189,6 +196,31 @@ mod tests {
         assert_eq!(track.x, vec![5.0, 6.0]);
         assert_eq!(track.y, vec![200.0, 201.0]);
         assert_eq!(track.z, vec![-8.0, -9.0]);
+    }
+
+    #[test]
+    fn a_wheel_in_the_air_does_not_move_the_car_in_an_ld() {
+        let t = [0.0, 10.0, 20.0];
+        let mut channels = vec![
+            channel("car_pos_x", "m", &t, &[100.0, 51.0, 104.0]),
+            channel("car_pos_y", "m", &t, &[900.0, 450.0, 900.0]),
+            channel("car_pos_z", "m", &t, &[-8.0, -4.0, -8.0]),
+        ];
+        for (wheel, x) in [("fl", [100.0, 0.0, 104.0]), ("fr", [100.0, 102.0, 104.0])] {
+            let off = |v: f64| x.map(|x| if x == 0.0 { 0.0 } else { v });
+            for (axis, values) in [("x", x), ("y", off(900.0)), ("z", off(-8.0))] {
+                channels.push(channel(
+                    &format!("tyre_contact_{axis}_{wheel}"),
+                    "m",
+                    &t,
+                    &values,
+                ));
+            }
+        }
+        let track = session(channels).world_track().unwrap();
+        assert_eq!(track.x, vec![100.0, 102.0, 104.0]);
+        assert_eq!(track.y, vec![900.0; 3]);
+        assert_eq!(track.z, vec![-8.0; 3]);
     }
 
     #[test]
