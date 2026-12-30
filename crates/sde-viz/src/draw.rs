@@ -34,9 +34,19 @@ pub(crate) type Points = Vec<(f64, f64)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
+    /// Lines over the ground around the car; see [`crate::scene`].
+    Terrain,
+    /// The strip of road the car drove, in the same view.
+    Road,
+    /// What the car stands on, in the flat views.
     Ground,
     Wheel,
     Body,
+    /// Surfaces without lines of their own, of a car drawn in three
+    /// dimensions: its body, glass and tyres.
+    Skin,
+    Glass,
+    Tread,
     Window,
     /// Lower arms, from the body to the wheel carrier.
     Arm,

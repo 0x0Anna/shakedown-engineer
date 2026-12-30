@@ -15,6 +15,7 @@ name = "sde-app"
 path = "src/main.rs"
 
 [dependencies]
+sde-acr = { path = "../sde-formats/acr" }
 sde-analysis = { path = "../sde-analysis" }
 sde-assistant = { path = "../sde-assistant" }
 sde-core = { path = "../sde-core" }

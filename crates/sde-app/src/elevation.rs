@@ -14,6 +14,7 @@ const HEIGHT: f64 = 70.0;
 /// same road, so more lines would lie on top of each other.
 pub struct Elevation {
     range: usize,
+    road: Road,
     /// Thinned to what the drawing can show.
     drawn: Profile,
     text: String,
@@ -28,17 +29,26 @@ impl Elevation {
             let full = road.profile();
             full.height_range_m?;
             let two_per_pixel = full.length_m / (2.0 * WIDTH);
+            let text = summary(&full);
             let drawn = if two_per_pixel > STATION_SPACING_M {
-                Road::new(session, replay, range, two_per_pixel).ok()?
+                Road::new(session, replay, range, two_per_pixel)
+                    .ok()?
+                    .profile()
             } else {
-                road
+                full
             };
             Some(Self {
                 range,
-                drawn: drawn.profile(),
-                text: summary(&full),
+                road,
+                drawn,
+                text,
             })
         })
+    }
+
+    /// The road that range `range` was driven on.
+    pub fn road(&self, range: usize) -> Option<&Road> {
+        (self.range == range).then_some(&self.road)
     }
 
     /// Show the profile, with a cursor where the car is.

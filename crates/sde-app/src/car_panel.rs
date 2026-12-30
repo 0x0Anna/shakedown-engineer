@@ -6,13 +6,13 @@ use std::rc::Rc;
 
 use sde_analysis::{AnalysisConfig, BaselineSource, PerCorner, Unit};
 use sde_app::{graph, timeline};
-use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
+use sde_gis::{svg_path_commands, GroundMesh, PositionSource, TrackPath, Viewport};
 use sde_rbr::car_model;
 use sde_viz::draw::{self, Axle, Drawing, Part};
 use sde_viz::scope::{self, Force, ForceSource, Scope};
 use sde_viz::{
-    Attitude, Body, BodySource, CamberSource, CarPose, DimensionsSource, Ground, GroundSource,
-    Lift, Outline, Replay, Steepest, Steering, WheelTravel, YawSource,
+    scene, Attitude, Body, BodySource, CamberSource, CarPose, DimensionsSource, Ground,
+    GroundSource, Lift, Outline, Replay, Steepest, Steering, Surroundings, WheelTravel, YawSource,
 };
 
 use super::elevation::{self, Elevation};
@@ -28,6 +28,8 @@ const MAP_HEIGHT: f64 = 250.0;
 /// Clears the buttons and the caption, as routes run from corner to corner.
 const MAP_PADDING: f64 = 30.0;
 const MARKER_PX: f64 = 18.0;
+/// Size the car on the road is drawn at, as in `app.slint`.
+const SCENE_SIZE: [f64; 2] = [340.0, 230.0];
 /// A click further than this from the route does nothing.
 const CLICK_REACH_PX: f64 = 40.0;
 const MAX_MAP_ZOOM: f64 = 64.0;
@@ -127,7 +129,16 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         panel.times.clear();
         // Another file may have been shown in between.
         panel.scope_ranges = None;
-        panel.show(window, zoom);
+        panel.show(window, zoom, state.stage_ground.mesh());
+    }
+}
+
+/// Draw the same moment again, on ground that has been found since.
+pub fn redraw(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let mut state = state.borrow_mut();
+    let state = &mut *state;
+    if let Some(panel) = state.car_panel.as_mut() {
+        panel.show(window, state.zoom, state.stage_ground.mesh());
     }
 }
 
@@ -135,24 +146,24 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 /// range has no such place.
 pub fn set_cursor(window: &AppWindow, state: &Rc<RefCell<AppState>>, times: Vec<Option<f64>>) {
     let mut state = state.borrow_mut();
-    let zoom = state.zoom;
+    let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.times = times;
-        panel.show(window, zoom);
+        panel.show(window, state.zoom, state.stage_ground.mesh());
     }
 }
 
 /// Zoom the map by `factor`, or back to the whole route for 0.
 pub fn zoom_map(window: &AppWindow, state: &Rc<RefCell<AppState>>, factor: f64) {
     let mut state = state.borrow_mut();
-    let zoom = state.zoom;
+    let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.zoom = if factor > 0.0 {
             (panel.zoom * factor).clamp(1.0, MAX_MAP_ZOOM)
         } else {
             1.0
         };
-        panel.show(window, zoom);
+        panel.show(window, state.zoom, state.stage_ground.mesh());
     }
 }
 
@@ -209,6 +220,8 @@ fn clear(window: &AppWindow) {
     window.set_map_markers(model(vec![]));
     window.set_map_status_text("".into());
     elevation::clear(window);
+    window.set_scene_available(false);
+    window.set_scene(drawing_data(None));
     window.set_car_top(drawing_data(None));
     window.set_car_side(drawing_data(None));
     window.set_car_axles(model(vec![]));
@@ -223,7 +236,12 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
 }
 
 impl CarPanel {
-    fn show(&mut self, window: &AppWindow, timeline_zoom: Option<(f64, f64)>) {
+    fn show(
+        &mut self,
+        window: &AppWindow,
+        timeline_zoom: Option<(f64, f64)>,
+        ground: Option<&GroundMesh>,
+    ) {
         let poses: Vec<Option<CarPose>> = (0..self.key.1.len())
             .map(|i| Some(self.replay.pose(i, (*self.times.get(i)?)?)))
             .collect();
@@ -232,8 +250,29 @@ impl CarPanel {
             Some(elevation) => elevation.show(window, &poses),
             None => elevation::clear(window),
         }
+        self.show_scene(window, &poses, ground);
         self.show_car(window, poses.iter().flatten().next());
         self.show_scope(window, timeline_zoom);
+    }
+
+    /// The first car there is, on its road.
+    fn show_scene(
+        &self,
+        window: &AppWindow,
+        poses: &[Option<CarPose>],
+        ground: Option<&GroundMesh>,
+    ) {
+        window.set_scene_available(self.elevation.is_some());
+        let mut cars = poses.iter().enumerate();
+        let car = cars.find_map(|(range, pose)| Some((range, pose.as_ref()?)));
+        let drawing = car.and_then(|(range, pose)| {
+            let road = self.elevation.as_ref().and_then(|e| e.road(range));
+            let around = Surroundings { ground, road };
+            let geometry = self.replay.geometry();
+            scene(pose, geometry, &self.outline, around, SCENE_SIZE)
+        });
+        window.set_scene_empty(drawing.is_none());
+        window.set_scene(drawing_data(drawing));
     }
 
     fn show_map(
@@ -425,9 +464,14 @@ impl CarPanel {
         };
 
         let mut lines = vec![steering_text(pose.steering)];
-        lines.extend(pose.body.map(body_text));
+        // Off its wheels, the suspension says nothing about the road.
+        let off_the_road = pose.attitude.is_some() && pose.ground.is_none();
+        lines.extend(pose.body.filter(|_| !off_the_road).map(body_text));
         lines.extend(pose.attitude.map(attitude_text));
         lines.extend(pose.ground.map(ground_text));
+        if off_the_road {
+            lines.push("Road not known".into());
+        }
         window.set_car_state_text(lines.join("\n").into());
 
         let mut notes = Vec::new();
@@ -699,9 +743,14 @@ fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
     };
     let shape = |s: draw::Shape| {
         let (fill, stroke) = match s.part {
+            Part::Terrain => (none, rgb(58, 84, 74)),
+            Part::Road => (none, rgb(168, 174, 188)),
             Part::Ground => (none, rgb(85, 90, 102)),
             Part::Wheel => (rgb(16, 18, 22), rgb(150, 156, 170)),
             Part::Body => (rgb(47, 66, 94), rgb(78, 161, 255)),
+            Part::Skin => (rgb(38, 54, 78), none),
+            Part::Glass => (rgb(14, 18, 25), none),
+            Part::Tread => (rgb(28, 31, 38), none),
             Part::Window => (rgb(24, 30, 40), rgb(78, 120, 170)),
             Part::Arm | Part::Strut => (none, rgb(255, 158, 68)),
             Part::TravelScale => (none, rgb(110, 116, 130)),

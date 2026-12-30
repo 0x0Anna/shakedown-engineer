@@ -1,4 +1,4 @@
-//! Parsers for Assetto Corsa Rally, in two independent parts:
+//! Parsers for Assetto Corsa Rally, in three independent parts:
 //!
 //! - **Telemetry** ([`parse`], [`parse_str`]): the CSV written by
 //!   [`acr_telemetry`](https://github.com/decnet100/acr_telemetry)'s
@@ -10,6 +10,8 @@
 //!   whose channel list is capped by a hand-written `motec_profiles/*.toml`.
 //! - **Saved setups** ([`savegame`]): the game's `CarSetupsDataSaveSlot.sav`.
 //!   Adapted onto the setup model by `sde-setup`'s `acr` module.
+//! - **Stage ground** ([`baked`]): the collision meshes of the game's stages,
+//!   once [`import`] has taken them out of its packed files.
 //!
 //! # What the CSV does and does not contain
 //!

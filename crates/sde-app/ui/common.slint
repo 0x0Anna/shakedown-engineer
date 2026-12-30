@@ -157,6 +157,7 @@ export struct MetricGroupData {
 
 export component CarDrawing {
     in property <CarDrawingData> drawing;
+    in property <length> line-width: 1.5px;
 
     for shape in root.drawing.shapes: Path {
         width: 100%;
@@ -164,7 +165,7 @@ export component CarDrawing {
         commands: shape.commands;
         fill: shape.fill;
         stroke: shape.stroke;
-        stroke-width: 1.5px;
+        stroke-width: root.line-width;
         viewbox-width: root.drawing.view-width;
         viewbox-height: root.drawing.view-height;
         fit: contain;

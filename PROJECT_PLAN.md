@@ -21,8 +21,9 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
 | Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
-| Track path, corners, overlays, GeoJSON | `sde-gis` | Done; corners and overlays have no screen |
-| Car pose from logged data, on the slope of the road, 2D views | `sde-viz` | Done; suspension not yet calibrated per car (see "Car on the ground") |
+| Track path, corners, overlays, GeoJSON, ground meshes | `sde-gis` | Done; corners and overlays have no screen |
+| Stage ground: RBR `.col` and `.trk`, AC Rally's collision meshes | `sde-formats/rbr`, `sde-formats/acr` | Done; protected RBR stages are left alone, and no modded AC Rally stage has been tried |
+| Car pose from logged data, on the slope of the road, lifted wheels, 2D views, 3D view on the stage's ground, elevation profile | `sde-viz` | Done; what is left is under "Car on the ground" |
 | Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
 
 ### Fix first
@@ -51,7 +52,7 @@ wait.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
 
-"Car on the ground", below, is independent of these; its first step is done.
+"Car on the ground", below, is independent of these; most of it is done.
 
 ### Run comparison
 
@@ -109,24 +110,27 @@ distance, and the delta badge. The turning map, the tyre view and the rest follo
 Show the car as it lies on the road: slope, camber and height of the ground under each wheel, and
 the road around it. Telemetry is enough for the car itself; stage files only add the surroundings.
 
-1. **Done:** the car's recorded roll and pitch, and the slope and bank of the ground under it.
-   The side and axle views stand on that slope.
-2. **Suspension calibrated per car.** The body leans more than the travel alone gives: 1.3 (pitch)
-   and 1.5 (roll) times in AC Rally, 1.22 in RBR's Fiesta WRC. Tyres and the angle of the struts
-   are the likely reason. Fit the factor from the recording where the ground is measured; for RBR
-   find it in the car's physics files or fit it on a stage with a readable mesh. Take wheelbase
-   and track from AC Rally's contact points, which now use generic ones.
-3. **Lifted wheels.** The drawings put all four wheels on the ground. Where the car's angle to the
-   ground is more than its suspension allows, draw the wheels that are off it (AC Rally: wheel
-   load 0).
-4. **Road from telemetry.** A strip of road from the paths of the wheels, with height, for a 3D view
-   and an elevation profile. Works on every stage, modded and protected ones too.
-5. **RBR ground mesh** from `.col`, read in `sde-rbr`, as a wireframe around the car. Fall back to 4
-   where it is protected. The layout is in `docs/FORMATS.md`.
-6. **AC Rally ground mesh**, as an optional import kept per game build. `acr-extrastages`
-   (MIT or Apache-2.0) documents the format and has a parser. It needs `retoc` and the Oodle library,
-   which must not be shipped. Car models would also need a mappings file made from the running
-   game, so they come last.
+Done:
+
+- The car's recorded roll and pitch, and the slope and bank of the ground under it. In AC Rally the
+  ground is measured at the tyres. In RBR it is worked out from the suspension, times a factor fitted
+  to each recording: front and rear wheels pass over the same ground, so the right factor gives both
+  the same slope there. On stage 434 slope is within 0.23 degrees of the mesh for 95% of each of four runs, and
+  bank within 0.62.
+- Wheels off the road, in AC Rally only.
+- The road as driven, as a strip in the 3D view and an elevation profile, on every stage.
+- The stage's own ground around the car. RBR's is read from the install. AC Rally's has to be
+  taken out of the game's packed files once per game version (1.1 GB, in
+  `%LOCALAPPDATA%\sde-app\acr-stages`), which needs `retoc` and the Oodle library. Neither is shipped
+  or downloaded; the user puts both in `%LOCALAPPDATA%\Programs\retoc`.
+
+Left, none of it urgent:
+
+- Offer to clear the ground of older AC Rally versions, 1.1 GB each.
+- Lifted wheels in RBR. The log has no contact points, but the mesh is there on readable stages.
+- Check the fitted factor against a mesh for more cars than the Fiesta WRC.
+- Try stages made with `acr-extrastages`.
+- AC Rally's car models would need a mappings file made from the running game, so they come last.
 
 Read stage files from the user's install only. Never commit or redistribute them, or meshes made from
 them, and do not try to open protected ones.
@@ -229,19 +233,23 @@ roll  = atan2((FR + RR)/2 - (FL + RL)/2, track width)   positive leans right
 pitch = atan2((RL + RR)/2 - (FL + FR)/2, wheelbase)     positive is nose up
 ```
 
-Travel is in compression, relative to the car standing still. Roll and pitch are
-estimates: tyre deflection is not in them, and track width and wheelbase are generic
-until set per car.
+Travel is in compression, relative to the car standing still. These angles leave out tyres and
+struts, so they are used as they are only when there is nothing better: AC Rally's body angle is
+measured against the ground, and RBR's is these angles times a factor fitted to the recording. Track
+width and wheelbase come from the car's model in RBR and from the contact points in AC Rally, and
+are generic otherwise.
 
 Against the horizon, the car's angles are as recorded, with the same signs. The ground is
 the plane through the four tyre contact points in AC Rally. RBR records none, so there it is
-the car's angles less those above.
+the car's angles less those above. With the car on its roof the ground is not known.
+
+`scene` draws the car on its road in 3D, to scale, as plain lines and shapes. It works on heights
+on a 1 m grid, not on the triangles of the mesh, whose sizes vary too much to draw.
 
 Camber is used as recorded when a channel has data. No game provides that yet, so it
 is estimated as a change from standing still: travel on a typical strut suspension,
 the layout RBR uses, plus the axle's lean. RBR is the reference for what a game may
-provide; a new source needs only a channel name in `sde-analysis`. The crate stays UI-free; a 3D view would be
-a separate render module.
+provide; a new source needs only a channel name in `sde-analysis`. The crate stays UI-free.
 
 ### Conventions
 
@@ -271,6 +279,9 @@ a separate render module.
   when it is absent. Never commit captures or game assets.
 - `SDE_RBR_DIR` (an RBR install) turns on a test that reads some of its real stages. It writes
   nothing.
+- `SDE_ACR_GROUND` (a folder of extracted AC Rally stages) turns on tests that read them, together with
+  `SDE_ACR_RECORDINGS` (recordings on those stages) one that finds the stage of each. `SDE_ACR_GAME`
+  (the game's folder) turns on one that runs a real import into a temporary folder. Use `--release`.
 - Two tests that save real setups run only when told where to find them: `SDE_LSP_DIR` (a
   folder of `.lsp`) and `SDE_ACR_SAVE` (a `.sav`). They work on copies. CI sets neither, so run
   them before a change to how setups are saved.

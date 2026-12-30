@@ -87,6 +87,12 @@ export component AppWindow inherits Window {
     in property <bool> elevation-cursor-visible: false;
     in property <float> elevation-cursor-x;
     in property <float> elevation-cursor-y;
+    // The car on its road. Hidden without a road.
+    in property <bool> scene-available;
+    in property <CarDrawingData> scene;
+    in property <bool> scene-empty: true;
+    in property <string> scene-note-text;
+    in property <bool> scene-can-import;
     in property <CarDrawingData> car-top;
     in property <CarDrawingData> car-side;
     in property <[AxleData]> car-axles: []; // front, rear; empty without suspension travel
@@ -111,6 +117,7 @@ export component AppWindow inherits Window {
     in-out property <bool> math-open: false;
     in-out property <bool> map-open: true;
     in-out property <bool> elevation-open: true;
+    in-out property <bool> scene-open: true;
     in-out property <bool> car-open: true;
     in-out property <bool> suspension-open: true;
     in-out property <bool> scope-open: true;
@@ -286,6 +293,8 @@ export component AppWindow inherits Window {
     callback channel-topic-toggled(string);
     callback map-clicked(float, float); // map pixels
     callback map-zoomed(float); // factor, or 0 for the whole route
+    callback scene-import(); // read the stages from the game
+    callback scene-ground-found(); // from the thread that looks for it
     callback channel-filter-changed(string);
     callback show-empty-channels-toggled(bool);
     callback dock-selected(string); // toggles a channel in/out of the worksheet as its own dock
@@ -1075,6 +1084,44 @@ export component AppWindow inherits Window {
                                         font-size: 11px;
                                         color: Theme.dim;
                                         wrap: word-wrap;
+                                    }
+                                }
+                                if root.scene-available: Section {
+                                    title: "Car on the road";
+                                    open <=> root.scene-open;
+                                    toggled => { root.layout-changed(); }
+                                    // The size is `SCENE_SIZE` in car_panel.rs.
+                                    Rectangle {
+                                        width: 340px;
+                                        height: 230px;
+                                        background: #1b1e26;
+                                        border-radius: 4px;
+                                        clip: true;
+                                        CarDrawing {
+                                            width: 100%;
+                                            height: 100%;
+                                            line-width: 1px;
+                                            drawing: root.scene;
+                                        }
+                                        if root.scene-empty: Text {
+                                            width: 260px;
+                                            text: "Drag across a graph, or click the route, to see the car there.";
+                                            font-size: 11px;
+                                            color: Theme.dim;
+                                            horizontal-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if root.scene-note-text != "": Text {
+                                        width: 340px;
+                                        text: root.scene-note-text;
+                                        font-size: 11px;
+                                        color: Theme.dim;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.scene-can-import: Button {
+                                        text: "Read stages from the game";
+                                        clicked => { root.scene-import(); }
                                     }
                                 }
                                 Section {

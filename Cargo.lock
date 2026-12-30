@@ -5059,6 +5059,7 @@ version = "0.1.0"
 dependencies = [
  "fontique",
  "rfd",
+ "sde-acr",
  "sde-analysis",
  "sde-assistant",
  "sde-core",

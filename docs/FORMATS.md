@@ -143,6 +143,8 @@ Relative to the install root; each path can be overridden.
   label: roll positive with the left side up, pitch positive nose up. Checked against the
   collision mesh of stage 434 in three runs of one car: slope and bank of the mesh plus
   suspension travel explain 99% or more of both.
+- The body leans more than strut travel alone gives: 1.18 to 1.21 times on four runs of the Fiesta
+  WRC 2019, 1.16 on one of the Mini JCW WRC. In AC Rally it is 1.1 to 1.3 times for pitch.
 - `position` is on the axes of the stage files. On that stage its height was 0.44 m above the
   mesh (0.40 to 0.48 m for 98% of samples).
 
@@ -251,16 +253,33 @@ From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7
 - Old exports have wrong unit labels: temperatures are K, suspension travel m, slip
   angle rad. Labels are passed through unchanged.
 - `distance_traveled` is present only when the exporter could align it.
-- `car_pos_*` in the `.ld` is the mean of the four contact points, so it is on the ground. Exports from
-  before that change have the car's own position there.
+- `car_pos_*` in the `.ld` is the mean of the contact points of the wheels on the ground. Older exports
+  have the car's own position there, or a mean that counts wheels in the air as zeros, which is
+  hundreds of metres off. So the contact points are used where there are any.
 - `roll` and `pitch` are the car's angles against the horizon in radians: roll positive with the
   *right* side up, the opposite of RBR, and pitch positive nose up.
 - `tyre_contact_point_<wheel>_<axis>` (`tyre_contact_<axis>_<wheel>` in the `.ld`) is on the
   ground, also below a wheel that is off it. In two recordings the plane through the four points plus
   suspension travel explains 99.9% of pitch and 99% of roll. All zero before the car is
-  placed and in menus.
+  placed, in menus, and for wheels far off the ground, as in a roll-over.
+- `wheel_load_<wheel>` is exactly 0 for a wheel off the ground.
+- The stage is not in the CSV or `.ld`. The `.json` that `acr_telemetry` writes beside some recordings
+  has it as `track`. The app finds it by trying the contact points on the ground of every stage.
 - `tyre_contact_normal_<wheel>_<axis>` is the ground's normal, typically within 1 degree of that
   plane.
+
+### Stage ground
+
+In `acr\Content\Paks`, as packages `DA_<Stage>BakedData<n>` in Unreal's IoStore containers, compressed
+with Oodle. 12 stages in game 0.7. `retoc` 0.1.5 unpacks them to a `.uexp` with the meshes and a
+`.uasset` with the names of the surface materials. Mods are in `Paks\~mods`, which `retoc` does not
+search. The layout is in the comments of `sde-formats/acr/src/baked.rs`, and was documented first by
+[acr-extrastages](https://github.com/cherrymcgerry/acr-extrastages).
+
+- Metres, Y up, on the axes of the telemetry. Contact points lie on the triangles to within a few
+  millimetres.
+- Import entries in the `.uasset` have 32 bytes, with the index of the name at 20 and its number at 24.
+- Triangle sizes run from 50 m to thousands on a few square metres.
 
 ### Saved setups
 

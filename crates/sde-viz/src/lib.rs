@@ -20,6 +20,7 @@ mod lift;
 mod outline;
 mod pose;
 mod road;
+mod scene;
 pub mod scope;
 mod suspension;
 
@@ -31,3 +32,4 @@ pub use pose::{
     Body, BodySource, Camber, CamberSource, CarPose, Replay, Steering, WheelTravel, Yaw, YawSource,
 };
 pub use road::{HeightOf, Profile, Road, Station, STATION_SPACING_M};
+pub use scene::{scene, Surroundings};
