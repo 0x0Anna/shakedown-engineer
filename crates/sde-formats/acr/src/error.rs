@@ -60,4 +60,15 @@ pub enum AcrError {
 
     #[error("{file_name:?} was not changed: {reason}")]
     CannotRewrite { file_name: String, reason: String },
+
+    /// Not an extracted `DA_<Stage>BakedData` package, or not a whole one.
+    #[error("{file_name:?} can't be read as the ground of an AC Rally stage: {reason}")]
+    NotStageMesh {
+        file_name: String,
+        reason: &'static str,
+    },
+
+    /// A count, offset or index in a stage's ground points outside the file.
+    #[error("{file_name:?} is damaged near byte {offset}")]
+    DamagedMesh { file_name: String, offset: usize },
 }

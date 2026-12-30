@@ -68,7 +68,11 @@
 //! its tests use a synthetic builder because the real file is a player's own
 //! setups.
 
+pub mod baked;
+mod bytes;
 mod error;
+pub mod import;
+pub mod install;
 pub mod savegame;
 
 use std::collections::HashMap;
