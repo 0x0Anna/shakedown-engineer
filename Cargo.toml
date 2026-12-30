@@ -31,3 +31,11 @@ license = "MIT"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.dev]
+# Halves the build folder. Backtraces keep file and line, but a debugger cannot show
+# variables: for that, build with CARGO_PROFILE_DEV_DEBUG=full.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
