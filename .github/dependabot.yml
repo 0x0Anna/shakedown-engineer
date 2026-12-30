@@ -10,6 +10,11 @@ updates:
     groups:
       cargo-patch:
         update-types: ["patch"]
+    # Has to be the version Slint uses: it is listed only to turn on a feature of Slint's
+    # copy (see crates/sde-app/Cargo.toml). Raise it together with Slint.
+    ignore:
+      - dependency-name: "fontique"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
