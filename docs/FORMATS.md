@@ -36,6 +36,9 @@ The file header points to a linked list of channel records.
 This is TDA's formula. ldparser's differs when `offset != 0`; do not use it.
 Untested on real data, since every file seen has `offset == 0`.
 
+A scale of 0 or an impossible `dec_pts` leaves nothing to divide by. Such samples are read as
+missing (NaN) and keep their place.
+
 ### Laps and units
 
 - Laps come from the `Beacon` or `LAP_BEACON` channel. Assetto Corsa Competizione
@@ -86,6 +89,10 @@ Written by the companion SimHub plugin; its `SCHEMA.md` is the specification.
 A `.tsv` plus a `.meta.json`. Units come from column name suffixes. Newer schema
 versions are refused. Discontinuities and rewinds are parsed but not used yet.
 Tested only with a hand-written fixture.
+
+Rows whose time is not a number or breaks the order are dropped, here and in AC Rally's CSV.
+Values that are not finite are read as missing (NaN) and keep their place, so that channels
+stay aligned.
 
 ## RBR / RallySimFans
 
@@ -179,27 +186,45 @@ S-expressions: 16 sections, 274 entries in the captures.
 
 ### Stage files
 
-In `Maps\`, as `track-<id>_<weather letter>.<ext>`, some in a folder per stage. Not read by any crate
-yet; worked out from stage 434 and, for `.trk`, 450. Metres, Z up, on the axes of `position`.
+In `Maps\`, as `track-<id>_<weather letter>.<ext>`, some in a folder per stage. `Tracks.ini`,
+or `Tracks<id>.ini` in the stage's folder, gives the path. The id is in a recording's file name
+(`-Stage_434-`); the weather letter is not, but the replay's `TrackSetting` seems to start with it
+(`562M_...`, seen in one file). Metres, Z up, on the axes of `position`. Worked out from the files:
+all 563 readable `.col` and all 775 `.trk` with content in one install parse.
+
+The weather variants of a stage nearly always have the same mesh: 193 of 203 stages.
 
 Some stages are protected: their `.col` and `.lbs` start with `01 a0 00 00` and are not readable
 (212 of 775 in one install). Leave those alone. `.trk` is plain in all of them.
 
-**`.trk`, the driveline:** `u32` count at 16, then 32 bytes per point from 20: position (3 `f32`),
-tangent (3 `f32`), distance along the stage (`f32`) and one that was always 0. The points are up
-to about 20 m apart.
+**`.trk`, the driveline:** `u32` 8, 3, 20, then the size of this part and the number of points. From
+20, 32 bytes per point: position (3 `f32`), tangent (3 `f32`, not of unit length), distance along the
+stage (`f32`) and one that is always 0. Points are mostly 10 to 20 m apart, but can be over 100 m.
+Other data follows. It runs within 5 cm of the mesh on 546 of 563 stages and floats 0.2 to 0.35 m
+above it on a few (331, 460, 461, 468, 474), so take height from the mesh.
 
-**`.col`, the ground that cars drive on:** starts with `OC7R`, then `u32` 16. In stage 434:
+**`.col`, the ground that cars drive on:**
 
-- Three `u32` at 0xE0 are the offsets of three blocks. How to find them in general is open:
-  older stages have more blocks and another header.
+- `OC7R`, `u32` 16, `u32` number of blocks (2 to 914), `u32` offset of a table with the offset of each
+  block, all from the start of the file.
+- From 0x10 there is a section with a tree over the blocks, two lists of level rectangles (possibly
+  water) and a list of line segments beside the road. None of it is needed for the ground. The
+  leaves of that tree hold leftovers in older stages, so use the table.
 - Block: two `u32` (tag), `u32` vertex count, `u32` offset of the vertices (20) and `u32` offset of
   the tree, both from the start of the block. A vertex is 3 `f32`.
 - Tree node, 32 bytes: centre and half size of its box (6 `f32`), `u32` count, `u32` offset from
-  the start of the tree. Count 0, and the root whatever its count, has two child nodes
-  side by side at the offset. Otherwise it is a leaf with that many triangles there.
-- Triangle, 18 bytes: three `u16` vertices, then 12 bytes that look like flags and the materials
-  of each corner. All 274,779 triangles lie inside the box of their leaf.
+  the start of the tree. Bit 0x200000 of the count only marks the root. Of the other bits, 0 means
+  two child nodes side by side at the offset, and anything else a leaf with that many triangles there.
+- Triangle, 18 bytes: three `u16` vertices, two `u16` that look like 15-bit colours, two `u8`
+  materials (two layers), and 6 bytes that look like each corner's place in the material maps. All
+  triangles lie inside the box of their leaf.
+- Corners run clockwise seen from above. Walls, undersides, repeated triangles (up to 13%) and a few
+  without area are included.
+
+**`.mat`:** `u32` number of sets (9: dry, damp and wet, each new, normal and worn). A set is a
+zero-terminated name, a `u32` number of maps, and per map `u32` width, `u32` height and the bytes,
+16 x 16. The materials of `.col` count these maps. What the values mean is unknown. Checked on four
+files; not read by any crate.
 
 Stages in `RX_CONTENT\Tracks` use another format, not looked into.
 
@@ -226,6 +251,8 @@ From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7
 - Old exports have wrong unit labels: temperatures are K, suspension travel m, slip
   angle rad. Labels are passed through unchanged.
 - `distance_traveled` is present only when the exporter could align it.
+- `car_pos_*` in the `.ld` is the mean of the four contact points, so it is on the ground. Exports from
+  before that change have the car's own position there.
 - `roll` and `pitch` are the car's angles against the horizon in radians: roll positive with the
   *right* side up, the opposite of RBR, and pitch positive nose up.
 - `tyre_contact_point_<wheel>_<axis>` (`tyre_contact_<axis>_<wheel>` in the `.ld`) is on the

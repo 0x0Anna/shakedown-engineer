@@ -35,18 +35,13 @@ Found by reading the code on 2026-12-30; none has been reproduced in the app yet
 2. A recording that fails to load closes the open one, with its math channels and the
    assistant's talk. The setup stays on screen without its path, so the assistant refuses
    to save it ("Open a setup first.").
-3. A large `Count` under `[RunkiSpots]` in a replay `.ini` keeps `parse_recovery_spots`
-   looping, and the app hangs. Limit it by the keys present.
-4. Recordings are read on the UI thread, so the window does not respond meanwhile. An AC
+3. Recordings are read on the UI thread, so the window does not respond meanwhile. An AC
    Rally export can be 153 MB.
-5. Comparing with a damaged `.lsp` does nothing and says nothing. The same file dialog
+4. Comparing with a damaged `.lsp` does nothing and says nothing. The same file dialog
    does not offer `.sav`.
-6. Damaged numbers get through: a `.ld` channel with scale 0 becomes infinite, and
-   `NaN` or a time that runs backwards is accepted in shtep and AC Rally files, although
-   lookups expect sorted times.
 
-Order: 3 and 6, then `AppState` (see "Run comparison") with 1 and 2, then 4, then the run comparison
-screen. 5 can wait.
+Order: `AppState` (see "Run comparison") with 1 and 2, then 3, then the run comparison screen. 4 can
+wait.
 
 ### Next, in order
 
@@ -274,6 +269,8 @@ a separate render module.
 - Work on a branch, never directly on `main`.
 - Tests that need real captures read the gitignored `.sample-data/` and return early
   when it is absent. Never commit captures or game assets.
+- `SDE_RBR_DIR` (an RBR install) turns on a test that reads some of its real stages. It writes
+  nothing.
 - Two tests that save real setups run only when told where to find them: `SDE_LSP_DIR` (a
   folder of `.lsp`) and `SDE_ACR_SAVE` (a `.sav`). They work on copies. CI sets neither, so run
   them before a change to how setups are saved.
