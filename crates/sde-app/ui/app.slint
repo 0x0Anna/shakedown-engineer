@@ -81,6 +81,12 @@ export component AppWindow inherits Window {
     in property <string> map-visible-commands: ""; // the part the graphs show
     in property <[MapMarkerData]> map-markers: []; // one car per plotted lap
     in property <string> map-status-text: "";
+    // Elevation profile (src/elevation.rs), in its own pixels.
+    in property <string> elevation-commands: ""; // empty: no height recorded
+    in property <string> elevation-text: "";
+    in property <bool> elevation-cursor-visible: false;
+    in property <float> elevation-cursor-x;
+    in property <float> elevation-cursor-y;
     in property <CarDrawingData> car-top;
     in property <CarDrawingData> car-side;
     in property <[AxleData]> car-axles: []; // front, rear; empty without suspension travel
@@ -104,6 +110,7 @@ export component AppWindow inherits Window {
     in-out property <bool> channel-list-open: true;
     in-out property <bool> math-open: false;
     in-out property <bool> map-open: true;
+    in-out property <bool> elevation-open: true;
     in-out property <bool> car-open: true;
     in-out property <bool> suspension-open: true;
     in-out property <bool> scope-open: true;
@@ -1022,6 +1029,52 @@ export component AppWindow inherits Window {
                                                 TouchArea { clicked => { root.map-zoomed(step.factor); } }
                                             }
                                         }
+                                    }
+                                }
+                                if root.elevation-commands != "": Section {
+                                    title: "Elevation";
+                                    open <=> root.elevation-open;
+                                    toggled => { root.layout-changed(); }
+                                    // The size is `WIDTH` x `HEIGHT` in elevation.rs,
+                                    // with room around it for the line's ends.
+                                    Rectangle {
+                                        width: 340px;
+                                        height: 78px;
+                                        background: #1b1e26;
+                                        border-radius: 4px;
+                                        clip: true;
+                                        Path {
+                                            y: 4px;
+                                            width: 340px;
+                                            height: 70px;
+                                            commands: root.elevation-commands;
+                                            stroke: #c8ccd6;
+                                            stroke-width: 1.5px;
+                                            viewbox-width: 340;
+                                            viewbox-height: 70;
+                                            fit: fill;
+                                        }
+                                        if root.elevation-cursor-visible: Rectangle {
+                                            x: root.elevation-cursor-x * 1px;
+                                            width: 1px;
+                                            background: #ff9e44;
+                                            opacity: 0.5;
+                                        }
+                                        if root.elevation-cursor-visible: Rectangle {
+                                            x: root.elevation-cursor-x * 1px - 3px;
+                                            y: root.elevation-cursor-y * 1px + 1px;
+                                            width: 6px;
+                                            height: 6px;
+                                            border-radius: 3px;
+                                            background: #ff9e44;
+                                        }
+                                    }
+                                    Text {
+                                        width: 340px;
+                                        text: root.elevation-text;
+                                        font-size: 11px;
+                                        color: Theme.dim;
+                                        wrap: word-wrap;
                                     }
                                 }
                                 Section {

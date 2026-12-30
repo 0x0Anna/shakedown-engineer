@@ -15,6 +15,7 @@ use sde_viz::{
     Steering, WheelTravel, YawSource,
 };
 
+use super::elevation::{self, Elevation};
 use super::{
     current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
     CarDrawingData, MapMarkerData, ShapeData,
@@ -67,6 +68,7 @@ pub fn analysis_config(car: Option<&RealCar>) -> AnalysisConfig {
 /// What the panel needs between cursor moves.
 pub struct CarPanel {
     replay: Replay,
+    elevation: Option<Elevation>,
     steepest: Steepest,
     outline: Outline,
     /// The real car, if the shape and dimensions are its own.
@@ -103,6 +105,7 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 |car| car.outline.clone(),
             ),
             car_name: car.map(|car| car.name.clone()),
+            elevation: Elevation::new(session, &replay),
             steepest: replay.steepest(),
             replay,
             key,
@@ -205,6 +208,7 @@ fn clear(window: &AppWindow) {
     window.set_map_visible_commands("".into());
     window.set_map_markers(model(vec![]));
     window.set_map_status_text("".into());
+    elevation::clear(window);
     window.set_car_top(drawing_data(None));
     window.set_car_side(drawing_data(None));
     window.set_car_axles(model(vec![]));
@@ -224,6 +228,10 @@ impl CarPanel {
             .map(|i| Some(self.replay.pose(i, (*self.times.get(i)?)?)))
             .collect();
         self.show_map(window, &poses, timeline_zoom);
+        match &self.elevation {
+            Some(elevation) => elevation.show(window, &poses),
+            None => elevation::clear(window),
+        }
         self.show_car(window, poses.iter().flatten().next());
         self.show_scope(window, timeline_zoom);
     }

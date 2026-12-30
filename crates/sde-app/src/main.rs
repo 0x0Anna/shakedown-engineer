@@ -32,6 +32,7 @@ use sde_app::{axis, channel_list, graph, replay_check, setup_view};
 mod analysis_panel;
 mod assistant_panel;
 mod car_panel;
+mod elevation;
 mod player;
 
 slint::include_modules!();
@@ -273,7 +274,7 @@ type Width = (
 );
 
 /// Which panels and sections are open, as saved between launches.
-const LAYOUT_FLAGS: [Flag; 13] = [
+const LAYOUT_FLAGS: [Flag; 14] = [
     (
         "channels_panel_visible",
         AppWindow::get_channels_panel_visible,
@@ -310,6 +311,11 @@ const LAYOUT_FLAGS: [Flag; 13] = [
         AppWindow::set_math_open,
     ),
     ("map_open", AppWindow::get_map_open, AppWindow::set_map_open),
+    (
+        "elevation_open",
+        AppWindow::get_elevation_open,
+        AppWindow::set_elevation_open,
+    ),
     ("car_open", AppWindow::get_car_open, AppWindow::set_car_open),
     (
         "suspension_open",
