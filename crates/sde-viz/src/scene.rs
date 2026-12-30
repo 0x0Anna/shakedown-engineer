@@ -499,9 +499,9 @@ impl<'a> Car<'a> {
         yaw: f64,
     ) -> Option<Self> {
         let attitude = pose.attitude?;
-        let (slope, bank) = pose.ground.map_or_else(
+        let (slope, bank) = pose.ground.map_or(
             // On its roof there is no telling. The wheels stay with the body.
-            || (attitude.pitch_deg, attitude.roll_deg),
+            (attitude.pitch_deg, attitude.roll_deg),
             |g| (g.slope_deg, g.bank_deg),
         );
         // The plane through the bottoms of the wheels: on the ground, or
