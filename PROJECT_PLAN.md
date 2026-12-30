@@ -45,6 +45,9 @@ Found by reading the code on 2026-12-30; none has been reproduced in the app yet
    `NaN` or a time that runs backwards is accepted in shtep and AC Rally files, although
    lookups expect sorted times.
 
+Order: 3 and 6, then `AppState` (see "Run comparison") with 1 and 2, then 4, then the run comparison
+screen. 5 can wait.
+
 ### Next, in order
 
 1. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
@@ -68,15 +71,23 @@ everywhere. The libraries take runs from different sessions already (`sde_core::
   lie over each other in the run's color; numbers (tyre load and slip, travel, steering, speed, gear,
   rpm, pedals) stand side by side, with the difference from the reference.
 - **Tyres at a glance:** a circle per wheel that grows with load, with load and slip in percent, to
-  read during playback.
+  read during playback. RBR records no tyre load, slip or wheel speed: there the circle grows with
+  `strutForce`, labelled as strut force, and slip is hidden. Compression is negative, and landings
+  peak far above the rest (36,000 at the front left in one run), so limit the size.
 - **Tyre temperature and pressure:** the circle's color is a heat map of temperature, with the pressure
-  in psi beside it. RBR records surface (`treadTemperature`) and tyre (`tyreTemperature`) temperature:
-  show them as an outer ring and the middle. Its eight `segmentData` temperatures around the tyre could
-  color the ring piece by piece. AC Rally fills only the core temperature, so there the whole circle has
-  one color. In one run each, RBR's surface went from 55 to 86 °C and AC Rally's core from 4 to 17 °C,
-  so each game needs its own color range. Show the range, and let the user change it.
-  Colors from cold to hot: dark blue, light blue, yellow, orange, red, and black for extreme heat. A
-  light outline keeps a black tyre visible on the dark background.
+  in psi beside it.
+  - RBR: the outer ring is the surface (`treadTemperature`), the middle the carcass
+    (`tyreTemperature`). `temperature` follows the pressure exactly, so it is probably the air inside.
+    The eight `segmentData` temperatures around the tyre could color the ring piece by piece.
+  - AC Rally fills only the core temperature, so the whole circle has one color. Grey if a recording
+    has no usable temperature.
+  - Colors from cold to hot: bright blue, light blue, yellow, orange, red, and black for extreme heat.
+    Bright, because dark blue and black look alike. A light outline keeps a black tyre visible on the
+    dark background.
+  - One color range per game, shared by all runs shown. Show it, and let the user change it. In one
+    run each, RBR's surface went from 55 to 86 °C and AC Rally's core from 4 to 17 °C.
+  - RBR's pressure is in Pa. `convert()` in `sde-analysis/src/channels.rs` has no case for it and would
+    read it as kPa, 1000 times too high. Add it with a test before mapping `LF.pressure`.
 - **Driver strip:** steering, pedals, gear and rpm together beside the map, not only in charts.
 - **Charts:** a channel of every run over distance, with a dot per run, and the time delta.
 - **Playback** in two modes: *same time*, which shows the gap on the road, and *same place*, which
