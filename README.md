@@ -65,7 +65,7 @@ Library crates that are done but have no screens in the app yet:
   overlays, stage detection, sector splits and time delta by distance.
 
 Some known bugs come first, then comparing runs, then the setup screens: see
-"Next" in [`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
+"Fix first" and "Next, in order" in [`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
 
 ### Keys
 

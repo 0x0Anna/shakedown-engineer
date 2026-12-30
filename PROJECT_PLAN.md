@@ -90,7 +90,6 @@ session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
   30 crates for AVIF.
 - Put `diff_setups`, `compare_runs` and `track_map` in the release archives, which now
   hold only `sde-app` and `dump_channels`.
-- Take a new README screenshot; the current one shows the app of July.
 - Run the tests on real setup files in CI with synthetic ones (see "House rules").
 
 ### Later
