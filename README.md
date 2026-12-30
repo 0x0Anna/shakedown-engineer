@@ -31,12 +31,15 @@ Working in the app:
 - **Playback** — play a recording like a replay: the charts' cursor, the stage
   map and the car view move together, at 0.1x to 16x, sample by sample, or
   looping the zoomed part.
+- **Stage map and car view** — the driven path, and the car's travel, roll,
+  pitch, camber and g-g diagram at the cursor.
 - **Vehicle analysis** — findings and numbers on dampers, brakes, tyres, body
   attitude, ABS/TC, lockups and jumps, for the part of the run on the charts,
   with a report to save as Markdown or CSV.
-- **RBR/RSF integration** — install-root discovery, replay `.rpl`/`.ini`
-  metadata, and a cross-check of the replay's recovery spots against the
-  telemetry's own time penalties.
+- **RBR/RSF integration** — install-root discovery, replay metadata from the
+  `.ini` next to each `.rpl` (the `.rpl` itself is not read yet), and a
+  cross-check of the replay's recovery spots against the telemetry's own time
+  penalties.
 - **Setups** — a `.lsp` parser, a sim-agnostic setup model, a diff engine, and
   a setup panel that auto-resolves the loaded run's sheet and can show only
   what differs from another.
@@ -58,10 +61,11 @@ Library crates that are done but have no screens in the app yet:
 
 - **Setup development** (`sde-workbook`) — setup revisions per car, stage,
   surface and condition, linked to runs and driver feedback.
-- **Maps and run comparison** (`sde-gis`, `sde-core`) — track map, corners,
-  sector splits and time delta by distance.
+- **Corners and run comparison** (`sde-gis`, `sde-core`) — corners, map
+  overlays, stage detection, sector splits and time delta by distance.
 
-Setup screens are next.
+Some known bugs come first, then the setup screens: see "Next" in
+[`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
 
 ### Keys
 
@@ -132,6 +136,7 @@ crates/
 ├── sde-assistant/       # Questions to Claude, OpenAI or a local model, and the setup changes they recommend
 ├── sde-analysis/        # Vehicle analysis and engineer report
 ├── sde-gis/             # Track path, corners, map overlays, GeoJSON
+├── sde-viz/             # Car pose from logged channels, and its 2D drawings
 ├── sde-workbook/        # Setup revisions, runs and driver feedback
 ├── sde-cli/             # `dump_channels`, `diff_setups`, `compare_runs`, `track_map`
 └── sde-app/             # Slint GUI shell — the only crate that depends on Slint

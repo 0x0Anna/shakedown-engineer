@@ -11,12 +11,12 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 
 ## Status
 
-*Updated 2026-12-29. Update this section when it stops being true.*
+*Updated 2026-12-30. Update this section when it stops being true.*
 
 | Area | Crate | State |
 |---|---|---|
 | Telemetry: MoTeC `.ld`, iRacing `.ibt`, shtep `.tsv`, AC Rally CSV | `sde-formats/*` | Done |
-| Session model, laps, stage detection, run comparison, math channels, CSV export | `sde-core` | Done; stage detection and run comparison have no screen |
+| Session model, laps, stage detection, run comparison, math channels, CSV export | `sde-core` | Done; stage detection, run comparison and CSV export of a session have no screen |
 | Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; saved setups load in both games |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
@@ -25,13 +25,73 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Car pose from logged data, 2D views | `sde-viz` | Done; not yet checked against a full AC Rally capture |
 | Graph worksheets, lap comparison, playback, collapsible panels, analysis, setup, assistant, stage map and car view, RBR replay matching | `sde-app` | Done |
 
+### Fix first
+
+Found by reading the code on 2026-12-30; none has been reproduced in the app yet.
+
+1. Opening a recording drops a setup the user opened by hand, unless a replay brings one
+   (`load_file` in `main.rs`). AC Rally has no replays, so there it always happens. The
+   setup screens need this to work.
+2. A recording that fails to load closes the open one, with its math channels and the
+   assistant's talk. The setup stays on screen without its path, so the assistant refuses
+   to save it ("Open a setup first.").
+3. A large `Count` under `[RunkiSpots]` in a replay `.ini` keeps `parse_recovery_spots`
+   looping, and the app hangs. Limit it by the keys present.
+4. Recordings are read on the UI thread, so the window does not respond meanwhile. An AC
+   Rally export can be 153 MB.
+5. Comparing with a damaged `.lsp` does nothing and says nothing. The same file dialog
+   does not offer `.sav`.
+6. Damaged numbers get through: a `.ld` channel with scale 0 becomes infinite, and
+   `NaN` or a time that runs backwards is accepted in shtep and AC Rally files, although
+   lookups expect sorted times.
+
 ### Next, in order
 
 1. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
-2. Run comparison screen, with two analysis reports side by side. `AppState` holds one session; this
-   needs two.
+2. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
+   See "Run comparison" below.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
+
+### Run comparison
+
+One run is the reference, and any number of others are compared with it. Each has one color
+everywhere. The libraries take runs from different sessions already (`sde_core::compare`,
+`sde_viz::Replay`); the app compares only laps of the one recording it holds.
+
+- **Choosing runs:** by stage and car, with date and time. Warn when runs are from different stages
+  or cars, or when their distances do not match.
+- **Map:** every run's line, and a marker per run turned the way the car points. Show or hide each.
+  Follow a chosen run, with the map turned as it is now or with the direction of travel up. Color a line by a channel, such
+  as speed or brake.
+- **Vehicle view:** the same for every run at the cursor. Drawings (car, travel, roll, pitch, g-g)
+  lie over each other in the run's color; numbers (tyre load and slip, travel, steering, speed, gear,
+  rpm, pedals) stand side by side, with the difference from the reference.
+- **Charts:** a channel of every run over distance, with a dot per run, and the time delta.
+- **Playback** in two modes: *same time*, which shows the gap on the road, and *same place*, which
+  compares line and car at one point of the stage. The delta to the reference shows in both.
+- **Analysis:** the reports of two runs side by side.
+
+Lines can only be laid over each other when both recordings have positions in the same game's world, or
+GPS projected around one shared origin (now each recording has its own). A path estimated from speed and
+heading drifts, so say so instead of showing it as a difference in line.
+
+Start with the state: replace the single session in `AppState` with a list of runs, each with its own
+session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
+
+### Upkeep
+
+- Replace `async-openai` with direct `reqwest` calls: 22 fewer crates on Linux and about
+  13 s less compile time. Its retries (429, 5xx, lost connections) must be rewritten and tested.
+- Decide on `ring` instead of `aws-lc-rs`. Building `aws-lc-sys` takes 64 s, the slowest
+  step of a clean build, but `ring` has no post-quantum key exchange.
+- Replace `serde_yaml`, which is no longer maintained. Only `sde-ibt` uses it, for four fields.
+- Ask Slint to make the `image` features of its compiler optional: they bring in about
+  30 crates for AVIF.
+- Put `diff_setups`, `compare_runs` and `track_map` in the release archives, which now
+  hold only `sde-app` and `dump_channels`.
+- Take a new README screenshot; the current one shows the app of July.
+- Run the tests on real setup files in CI with synthetic ones (see "House rules").
 
 ### Later
 
@@ -71,9 +131,13 @@ Vehicle dynamics simulation; mod, stage and livery management; quick launch; med
   A pause adds its length to stage time, sector and delta, and is not flagged.
 - The AC Rally save does not say which setup was active in a run, nor the range,
   step or (mostly) unit of a value. The user links setups to runs.
-- `sde-app` remembers the RBR install root, the panel layout and the recordings opened last: no saved
-  worksheets.
+- `sde-app` remembers the RBR install root, the panel layout, the recordings opened last and the
+  assistant's settings: no saved worksheets. Math channels are lost when another recording is opened.
 - Telemetry and replays are matched by file time, or picked by hand.
+- `.tsv` files are read as shtep only. NGP's own `.tsv`, which lies in the same folder as its `.ld`, does
+  not open.
+- Gaps and rewinds that a shtep file reports are read but not used.
+- iRacing recordings show no car name.
 - No `.ld` from MoTeC hardware has been tested; every file so far has `shift == 0`.
 - RSF recordings of four cars load and give plausible reports. The fixed-point channel
   list still needs checking on gravel.
@@ -149,3 +213,6 @@ a separate render module.
 - Work on a branch, never directly on `main`.
 - Tests that need real captures read the gitignored `.sample-data/` and return early
   when it is absent. Never commit captures or game assets.
+- Two tests that save real setups run only when told where to find them: `SDE_LSP_DIR` (a
+  folder of `.lsp`) and `SDE_ACR_SAVE` (a `.sav`). They work on copies. CI sets neither, so run
+  them before a change to how setups are saved.
