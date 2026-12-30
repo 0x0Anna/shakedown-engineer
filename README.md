@@ -64,8 +64,8 @@ Library crates that are done but have no screens in the app yet:
 - **Corners and run comparison** (`sde-gis`, `sde-core`) — corners, map
   overlays, stage detection, sector splits and time delta by distance.
 
-Some known bugs come first, then the setup screens: see "Next" in
-[`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
+Some known bugs come first, then comparing runs, then the setup screens: see
+"Next" in [`PROJECT_PLAN.md`](./PROJECT_PLAN.md).
 
 ### Keys
 

@@ -47,9 +47,9 @@ Found by reading the code on 2026-12-30; none has been reproduced in the app yet
 
 ### Next, in order
 
-1. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
-2. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
+1. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
    See "Run comparison" below.
+2. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
 
