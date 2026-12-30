@@ -77,7 +77,8 @@ pub struct LdChannel {
     /// assume `timecodes[0] >= 0`. Only the origin moves; the spacing is
     /// always uniform.
     pub timecodes: Vec<f64>,
-    /// Physical (converted) sample values, one per timecode.
+    /// Physical (converted) sample values, one per timecode. NaN where the
+    /// file holds no finite value.
     pub values: Vec<f64>,
 }
 
@@ -481,7 +482,7 @@ fn apply_ngp_timebase(channels: &mut [LdChannel]) -> Vec<TimePenalty> {
         .filter_map(|i| {
             let jump = (race_time.values[i] - race_time.values[i - 1]) * 1000.0;
             let elapsed = race_time.timecodes[i] - race_time.timecodes[i - 1];
-            (jump > PENALTY_JUMP_THRESHOLD_MS).then(|| TimePenalty {
+            (jump.is_finite() && jump > PENALTY_JUMP_THRESHOLD_MS).then(|| TimePenalty {
                 timecode_ms: race_time.timecodes[i] - origin,
                 penalty_ms: jump - elapsed,
             })
@@ -539,7 +540,17 @@ fn decode_channel(data: &[u8], record: &RawChannelRecord) -> Result<LdChannel, L
     };
 
     let denom = scale * 10f64.powf(dec_pts) * micro;
-    let convert = |raw: f64| raw * mul / denom + offset;
+    // A damaged `scale` or `dec_pts` leaves no usable divisor. Such samples
+    // are missing (NaN) rather than infinite or a made-up 0, and keep their
+    // place so the channel still lines up with the others.
+    let convert = |raw: f64| {
+        let value = raw * mul / denom + offset;
+        if value.is_finite() && denom.is_finite() {
+            value
+        } else {
+            f64::NAN
+        }
+    };
 
     // Single pass from raw bytes straight to converted physical values —
     // avoids materializing an intermediate `Vec<f64>` of raw samples
@@ -739,6 +750,41 @@ mod rsf_ngp_tests {
             file.channel("LF.helperSpringActive").unwrap().values,
             vec![0.0, 1.0]
         );
+    }
+
+    #[test]
+    fn samples_that_cannot_be_converted_are_missing_not_infinite() {
+        // `scale` (offset 28 of a record) and `dec_pts` (30) that leave no
+        // usable divisor: zero, and powers of ten outside what f64 holds.
+        for (scale, dec_pts) in [(0i16, 0i16), (1, 400), (1, -400)] {
+            let mut ld = build_ld(&[i32_chan("Damaged", &[0, 5])], 10);
+            ld[HEADER_LEN + 28..HEADER_LEN + 30].copy_from_slice(&scale.to_le_bytes());
+            ld[HEADER_LEN + 30..HEADER_LEN + 32].copy_from_slice(&dec_pts.to_le_bytes());
+            let file = parse_bytes(&ld, "bad.ld").unwrap();
+            let c = file.channel("Damaged").unwrap();
+            assert_eq!(c.timecodes, vec![0.0, 100.0]);
+            assert!(
+                c.values.len() == 2 && c.values.iter().all(|v| v.is_nan()),
+                "scale {scale}, dec_pts {dec_pts}: {:?}",
+                c.values
+            );
+        }
+
+        let ld = build_ld(&[f32_chan("Float", &[f32::INFINITY, 2.0])], 10);
+        let values = parse_bytes(&ld, "bad.ld").unwrap().channels[0]
+            .values
+            .clone();
+        assert!(values[0].is_nan(), "{values:?}");
+        assert_eq!(values[1], 2.0);
+    }
+
+    #[test]
+    fn an_endless_race_time_is_not_a_penalty() {
+        let ld = build_ld(&[f32_chan("raceTime", &[0.0, 1.0, f32::INFINITY])], 10);
+        assert!(parse_bytes(&ld, "bad.ld")
+            .unwrap()
+            .time_penalties
+            .is_empty());
     }
 
     #[test]

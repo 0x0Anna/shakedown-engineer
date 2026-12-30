@@ -25,14 +25,32 @@ const MOST_RECENT: usize = 8;
 /// `var` looks up an environment variable. `None` if none of them is set.
 #[must_use]
 pub fn default_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    own_folder(var, "APPDATA", "XDG_CONFIG_HOME", ".config")
+}
+
+/// Where the app keeps what it can make again: `%LOCALAPPDATA%\sde-app` on
+/// Windows, elsewhere `$XDG_CACHE_HOME/sde-app` or `~/.cache/sde-app`.
+///
+/// `var` is as for [`default_dir`].
+#[must_use]
+pub fn cache_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    own_folder(var, "LOCALAPPDATA", "XDG_CACHE_HOME", ".cache")
+}
+
+fn own_folder(
+    var: impl Fn(&str) -> Option<OsString>,
+    windows: &str,
+    xdg: &str,
+    in_home: &str,
+) -> Option<PathBuf> {
     let folder = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
-        folder("APPDATA")
+        folder(windows)
     } else {
         // The XDG specification says to ignore a relative path.
-        folder("XDG_CONFIG_HOME")
+        folder(xdg)
             .filter(|dir| dir.is_absolute())
-            .or_else(|| folder("HOME").map(|home| home.join(".config")))
+            .or_else(|| folder("HOME").map(|home| home.join(in_home)))
     };
     base.map(|dir| dir.join("sde-app"))
 }
@@ -155,6 +173,21 @@ mod tests {
         assert_eq!(dir_with(&[("XDG_CONFIG_HOME", ""), home]), in_home);
         assert_eq!(dir_with(&[("XDG_CONFIG_HOME", "relative"), home]), in_home);
         assert_eq!(dir_with(&[]), None);
+    }
+
+    #[test]
+    fn the_cache_is_not_among_the_settings() {
+        let dir = cache_dir(|name| match name {
+            "LOCALAPPDATA" => Some("C:\\Local".into()),
+            "HOME" => Some("/home/someone".into()),
+            _ => None,
+        });
+        let expected = if cfg!(windows) {
+            Path::new("C:\\Local").join("sde-app")
+        } else {
+            PathBuf::from("/home/someone/.cache/sde-app")
+        };
+        assert_eq!(dir, Some(expected));
     }
 
     #[test]

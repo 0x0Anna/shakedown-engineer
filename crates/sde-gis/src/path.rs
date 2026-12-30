@@ -304,7 +304,8 @@ impl TrackPath {
         let i = i - segment.start;
         let far = |p: &&TrackPoint| (p.distance_m - here.distance_m).abs() >= REACH_M;
         let a = points[..=i].iter().rev().find(far).or(points.first())?;
-        let b = points[i..].iter().find(far).or(points.last())?;
+        // Not from `i`: where points are far apart that would be `a` again.
+        let b = points[i + 1..].iter().find(far).or(points.last())?;
         let (dx, dy) = (b.x - a.x, b.y - a.y);
         (dx.hypot(dy) > 0.0).then(|| dy.atan2(dx))
     }
@@ -613,6 +614,21 @@ mod tests {
                 assert!(error.abs() < 0.05, "{side} {share}: {error}");
             }
             assert_eq!(path.direction_at_time(-1.0), None);
+        }
+    }
+
+    #[test]
+    fn points_far_apart_have_a_direction_between_them() {
+        let mut path = circle(50.0, 1.0);
+        path.points = path.points.iter().step_by(20).cloned().collect();
+        path.segments[0] = 0..path.points.len();
+        let (a, b) = (&path.points[3], &path.points[4]);
+        assert!(b.distance_m - a.distance_m > 5.0);
+        let chord = (b.y - a.y).atan2(b.x - a.x);
+        for share in [0.3, 0.5, 0.7] {
+            let time_ms = a.time_ms + share * (b.time_ms - a.time_ms);
+            let direction = path.direction_at_time(time_ms).unwrap();
+            assert!((direction - chord).abs() < 1e-9, "{share}: {direction}");
         }
     }
 

@@ -83,7 +83,10 @@ pub fn parse_ldx_str(text: &str) -> Result<LdxFile, LdxError> {
             index,
             value: time.to_string(),
         })?;
-        marker_times_ms.push(micros / 1000.0);
+        // `NaN` and `inf` parse too, but are no time to split a lap at.
+        if micros.is_finite() {
+            marker_times_ms.push(micros / 1000.0);
+        }
     }
     marker_times_ms.sort_by(f64::total_cmp);
 
@@ -147,6 +150,13 @@ mod tests {
         let ldx = parse_ldx_str("<LDXFile Version=\"1.6\"></LDXFile>").unwrap();
         assert!(ldx.marker_times_ms.is_empty());
         assert_eq!(ldx.total_laps, None);
+    }
+
+    #[test]
+    fn marker_times_that_are_not_finite_are_left_out() {
+        let xml =
+            r#"<LDXFile><Marker Time="NaN"/><Marker Time="2000"/><Marker Time="inf"/></LDXFile>"#;
+        assert_eq!(parse_ldx_str(xml).unwrap().marker_times_ms, vec![2.0]);
     }
 
     #[test]

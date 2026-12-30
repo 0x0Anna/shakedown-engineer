@@ -29,8 +29,8 @@
 //! turn it to suit with [`Viewport::fit_turned`] and
 //! [`TrackPath::overall_direction`].
 //!
-//! RBR's world is Z-up and right-handed, so X goes across and Y up. Its axes and
-//! `yaw` come from other programs' descriptions, not from a capture checked here.
+//! RBR's world is Z-up and right-handed, so X goes across and Y up. Its `yaw`
+//! was checked against the direction driven on two real runs.
 //!
 //! # Distance
 //!
@@ -41,16 +41,22 @@
 
 mod corners;
 mod geojson;
+mod ground;
 mod overlay;
 mod path;
+mod stage;
+mod surface;
 mod view;
 
 pub use corners::{detect_corners, Corner, CornerOptions, Direction};
 pub use geojson::to_geojson;
+pub use ground::{Corridor, GroundBuilder, GroundMesh, GroundPoint, GroundTriangle};
 pub use overlay::{
     channel_intervals, event_overlay, value_overlay, EventSpan, OverlayRun, ValueOverlay,
 };
 pub use path::{logged_direction, PathPosition, PositionSource, TrackError, TrackPath, TrackPoint};
+pub use stage::{acr_ground, driven_stage, DrivenStage, StageProbe};
+pub use surface::RoadSurface;
 pub use view::{svg_path_commands, Bounds, NearestPoint, Viewport};
 
 #[cfg(test)]

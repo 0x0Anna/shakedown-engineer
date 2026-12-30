@@ -11,7 +11,7 @@
 //! (see `docs/FORMATS.md`). Everything is optional: these files are written by
 //! several NGPCarMenu/RSF versions and older ones omit fields.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::error::RbrError;
@@ -222,6 +222,7 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
     let ini = Ini::parse(text);
 
     let s = |key: &str| ini.get_nonempty(REPLAY, key).map(ToString::to_string);
+    let number = |key: &str| finite(&ini, REPLAY, key);
 
     let extra = ini
         .section(REPLAY)
@@ -250,8 +251,8 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
             rsf_car_id: ini.get_parsed(REPLAY, "RSFCarID"),
         },
         result: ResultInfo {
-            finish_time_secs: ini.get_parsed(REPLAY, "FinishTimeSecs"),
-            avg_speed_kph: ini.get_parsed(REPLAY, "AvgSpeedKPH"),
+            finish_time_secs: number("FinishTimeSecs"),
+            avg_speed_kph: number("AvgSpeedKPH"),
             rally_type: s("RallyType"),
             rally_name: s("RallyName"),
         },
@@ -276,22 +277,42 @@ pub fn parse_replay_ini_str(text: &str) -> ReplayInfo {
     }
 }
 
+/// A number that can be added up: `NaN` and `inf` parse, but count as absent
+/// like any other unreadable value.
+fn finite(ini: &Ini, section: &str, key: &str) -> Option<f64> {
+    ini.get_parsed::<f64>(section, key)
+        .filter(|v| v.is_finite())
+}
+
 /// Read the `[RunkiSpots]` section: a `Count`, then `R1Typ`/`R1Pos`/`R1Tim`
 /// triples numbered from 1.
 ///
 /// `Count` is trusted only as far as it agrees with the keys actually
-/// present — a spot is emitted only if at least one of its three keys
-/// exists, so an inflated `Count` yields fewer spots rather than a run of
-/// empty ones.
+/// present — only the numbers that some key names are looked up, and a spot
+/// is emitted only if at least one of its three keys has a value. An
+/// inflated `Count` then costs no time and yields no empty spots.
 fn parse_recovery_spots(ini: &Ini) -> Vec<RecoverySpot> {
     let count: usize = ini.get_parsed(RUNKI_SPOTS, "Count").unwrap_or(0);
 
-    (1..=count)
+    let numbered: BTreeSet<usize> = ini
+        .section(RUNKI_SPOTS)
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .filter_map(|key| {
+            let rest = key.strip_prefix('r')?;
+            let digits = rest.len().checked_sub(3)?;
+            rest.get(..digits)?.parse().ok()
+        })
+        .filter(|i| (1..=count).contains(i))
+        .collect();
+
+    numbered
+        .into_iter()
         .map(|i| {
             (
                 ini.get_nonempty(RUNKI_SPOTS, &format!("R{i}Typ")),
-                ini.get_parsed::<f64>(RUNKI_SPOTS, &format!("R{i}Pos")),
-                ini.get_parsed::<f64>(RUNKI_SPOTS, &format!("R{i}Tim")),
+                finite(ini, RUNKI_SPOTS, &format!("R{i}Pos")),
+                finite(ini, RUNKI_SPOTS, &format!("R{i}Tim")),
             )
         })
         .filter(|(kind, pos, tim)| kind.is_some() || pos.is_some() || tim.is_some())

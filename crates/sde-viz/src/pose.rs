@@ -1,8 +1,12 @@
+use crate::calibration::{on_contact_points, on_wheels_in_line, Calibration, Lean, Track};
+use crate::ground::{contact, sized, wrapped};
+use crate::ground::{Attitude, DimensionsSource, Ground, Horizon, Steepest, Trace};
+use crate::lift::Lift;
 use crate::scope::Scope;
 use crate::suspension::camber_change_deg;
 use sde_analysis::{
-    attitude_trace, AnalysisConfig, AnalysisError, AttitudeTrace, BaselineSource, Corner,
-    GeometryConfig, PerCorner, Resolver, Role, Signal, TimeRange, Unit, WheelQuantity,
+    attitude_trace, AnalysisConfig, AnalysisError, BaselineSource, Corner, GeometryConfig,
+    PerCorner, Resolver, Role, Signal, TimeRange, Unit, WheelQuantity,
 };
 use sde_core::{Channel, Session};
 use sde_gis::{logged_direction, PathPosition, PositionSource, TrackError, TrackPath};
@@ -65,14 +69,31 @@ pub struct Camber {
     pub source: CamberSource,
 }
 
-/// Estimated from suspension travel; tyre deflection and road slope are not
-/// in it.
+/// Best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodySource {
+    /// The car's recorded angles less those of the measured ground.
+    Measured,
+    /// From suspension travel, with a factor fitted on this recording for what
+    /// tyres and struts add; see [`Replay::calibration`].
+    Fitted,
+    /// From suspension travel alone, which gives too little.
+    Travel,
+}
+
+/// The car against the ground. [`CarPose::attitude`] is this and
+/// [`CarPose::ground`] together.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Body {
     /// Positive leans to the right (left turn).
     pub roll_deg: f64,
     /// Positive is nose up, negative is dive.
     pub pitch_deg: f64,
+    /// Roll against the ground below each axle, which on uneven ground differs
+    /// from one to the other.
+    pub front_roll_deg: f64,
+    pub rear_roll_deg: f64,
+    pub source: BodySource,
 }
 
 /// The car at one moment. Whatever the recording lacks is `None`.
@@ -85,11 +106,21 @@ pub struct CarPose {
     pub travel: Option<WheelTravel>,
     pub camber: Option<Camber>,
     pub body: Option<Body>,
+    /// The car against the horizon.
+    pub attitude: Option<Attitude>,
+    pub ground: Option<Ground>,
+    /// While a wheel is off the ground. Needs measured ground and wheel load,
+    /// so never for RBR: there the ground itself comes from the car's angles.
+    pub lift: Option<Lift>,
 }
 
 struct Suspension {
     signals: PerCorner<Signal>,
-    attitude: AttitudeTrace,
+    baseline_mm: PerCorner<f64>,
+    baseline_source: BaselineSource,
+    /// The body on its wheels: front roll, rear roll and pitch, calibrated if
+    /// that was possible.
+    lean: Trace<3>,
     /// Largest change from the baseline over the session, in mm.
     peak_change_mm: f64,
 }
@@ -108,7 +139,11 @@ pub struct Replay {
     suspension: Result<Suspension, AnalysisError>,
     /// Recorded camber, once a game provides it.
     camber: Option<PerCorner<Signal>>,
+    loads: Option<PerCorner<Signal>>,
+    horizon: Horizon,
+    calibration: Option<Calibration>,
     geometry: GeometryConfig,
+    dimensions: DimensionsSource,
     scope: Option<Scope>,
 }
 
@@ -126,13 +161,44 @@ impl Replay {
             let to_right = right_factor(&signal, paths.iter().flatten());
             SteeringTrack { signal, to_right }
         });
+        let direction = logged_direction(session, (f64::NEG_INFINITY, f64::INFINITY))
+            .filter(|c| fits_travel(c, paths.iter().flatten()));
+        let contact = contact(session);
+        let (geometry, dimensions) = sized(&config.geometry, contact.as_ref());
+        let mut horizon = Horizon::new(session, contact);
+        let loads = resolver.corners(WheelQuantity::Load).ok();
+        let mut suspension = Suspension::new(session, &resolver, config, &geometry);
+        let mut calibration = None;
+        if let Ok(s) = &mut suspension {
+            let speed = resolver.signal(Role::Speed).ok();
+            calibration = speed.and_then(|speed| {
+                let from_contact = loads.as_ref().and_then(|loads| {
+                    let measured = |t| horizon.lean(t);
+                    on_contact_points(&s.lean.timecodes, &speed, loads, &|t| s.lean(t), &measured)
+                });
+                from_contact.or_else(|| {
+                    let track = Track {
+                        position: rbr_position(session)?,
+                        direction: direction.as_ref()?,
+                        car: horizon.car_trace()?,
+                    };
+                    let change = |t| s.travel(t).map(|travel| travel.change_mm);
+                    on_wheels_in_line(&track, &speed, &change, geometry.wheelbase_mm)
+                })
+            });
+            s.calibrate(calibration.as_ref());
+            horizon.stand_on_suspension(&s.lean);
+        }
         Self {
-            direction: logged_direction(session, (f64::NEG_INFINITY, f64::INFINITY))
-                .filter(|c| fits_travel(c, paths.iter().flatten())),
+            horizon,
+            direction,
             camber: resolver.corners(WheelQuantity::Camber).ok(),
+            loads,
             steering,
-            suspension: Suspension::new(session, &resolver, config),
-            geometry: config.geometry.clone(),
+            suspension,
+            calibration,
+            geometry,
+            dimensions,
             scope: Scope::new(session, &paths.iter().flatten().collect::<Vec<_>>(), config),
             paths,
         }
@@ -157,9 +223,23 @@ impl Replay {
         paths.filter_map(|(i, path)| Some((i, path.as_ref().ok()?)))
     }
 
+    /// The car's size: as configured, or its own if the recording shows it and
+    /// none was configured.
     #[must_use]
     pub const fn geometry(&self) -> &GeometryConfig {
         &self.geometry
+    }
+
+    #[must_use]
+    pub const fn dimensions(&self) -> DimensionsSource {
+        self.dimensions
+    }
+
+    /// How the car leans for the travel its suspension shows, if this
+    /// recording says so clearly enough.
+    #[must_use]
+    pub const fn calibration(&self) -> Option<&Calibration> {
+        self.calibration.as_ref()
     }
 
     /// Lateral and longitudinal g, if recorded or possible to work out.
@@ -175,7 +255,7 @@ impl Replay {
     /// As [`attitude_trace`].
     pub fn baseline(&self) -> Result<BaselineSource, &AnalysisError> {
         let suspension = self.suspension.as_ref()?;
-        Ok(suspension.attitude.baseline_source)
+        Ok(suspension.baseline_source)
     }
 
     /// Largest suspension movement away from level in the session, in mm:
@@ -183,6 +263,12 @@ impl Replay {
     #[must_use]
     pub fn peak_travel_change_mm(&self) -> Option<f64> {
         self.suspension.as_ref().ok().map(|s| s.peak_change_mm)
+    }
+
+    /// The steepest ground of the session: room for [`crate::draw`] to leave.
+    #[must_use]
+    pub fn steepest(&self) -> Steepest {
+        self.horizon.steepest()
     }
 
     /// The car at `time_ms`, placed on the path of range `range`.
@@ -195,14 +281,47 @@ impl Replay {
         });
         let suspension = self.suspension.as_ref().ok();
         let travel = suspension.and_then(|s| s.travel(time_ms));
+        let on_wheels = suspension.and_then(|s| s.lean(time_ms));
+        let measured = self.horizon.lean(time_ms);
+        let ground = self.horizon.ground(time_ms);
+        let attitude = self.horizon.car(time_ms);
+        let body = on_wheels.map(|on_wheels| {
+            let lean = measured.unwrap_or(on_wheels);
+            // Across the car, the ground is one plane through both axles.
+            let roll_deg = match (measured, attitude, ground) {
+                (Some(_), Some(car), Some(ground)) => wrapped(car.roll_deg - ground.bank_deg),
+                _ => lean.roll(),
+            };
+            Body {
+                roll_deg,
+                pitch_deg: lean.pitch,
+                front_roll_deg: lean.front_roll,
+                rear_roll_deg: lean.rear_roll,
+                source: match (measured, self.calibration) {
+                    (Some(_), _) => BodySource::Measured,
+                    (None, Some(_)) => BodySource::Fitted,
+                    (None, None) => BodySource::Travel,
+                },
+            }
+        });
+        let loads = self
+            .loads
+            .as_ref()
+            .and_then(|loads| sample_wheels(loads, time_ms));
+        let lift = measured
+            .zip(on_wheels)
+            .zip(loads)
+            .and_then(|((car, on_wheels), loads)| {
+                Lift::new(car, on_wheels, &loads, &self.geometry)
+            });
         let recorded = self.camber.as_ref().and_then(|c| sample_wheels(c, time_ms));
         let camber = match (recorded, travel) {
             (Some(deg), _) => Some(Camber {
                 deg,
                 source: CamberSource::Recorded,
             }),
-            (None, Some(travel)) => Some(Camber {
-                deg: camber_change_deg(&travel.change_mm, &self.geometry),
+            (None, Some(travel)) => on_wheels.map(|lean| Camber {
+                deg: camber_change_deg(&travel.change_mm, [lean.front_roll, lean.rear_roll]),
                 source: CamberSource::EstimatedChange,
             }),
             (None, None) => None,
@@ -225,13 +344,10 @@ impl Replay {
             }),
             travel,
             camber,
-            body: suspension.and_then(|s| {
-                let at = |values: &[f64]| sample(&s.attitude.timecodes, values, time_ms);
-                Some(Body {
-                    roll_deg: at(&s.attitude.roll_deg)?,
-                    pitch_deg: at(&s.attitude.pitch_deg)?,
-                })
-            }),
+            body,
+            attitude,
+            ground,
+            lift,
         }
     }
 
@@ -257,30 +373,69 @@ impl Suspension {
         session: &Session,
         resolver: &Resolver<'_>,
         config: &AnalysisConfig,
+        geometry: &GeometryConfig,
     ) -> Result<Self, AnalysisError> {
         let signals = resolver.corners(WheelQuantity::SuspensionTravel)?;
         let attitude = attitude_trace(session, TimeRange::whole(session), config)?;
+        let baseline_mm = attitude.baseline_mm;
         let change = |c: Corner| {
-            let base = attitude.baseline_mm.get(c);
+            let base = baseline_mm.get(c);
             let values = signals.get(c).values.iter();
             values.map(|v| (v - base).abs()).fold(0.0, f64::max)
         };
+        let lean = |t: f64| {
+            let recorded_mm = sample_wheels(&signals, t)?;
+            let change = PerCorner::from_fn(|c| recorded_mm.get(c) - baseline_mm.get(c));
+            let lean = Lean::from_travel(&change, geometry);
+            Some([lean.front_roll, lean.rear_roll, lean.pitch])
+        };
+        let times = signals.0[0].timecodes.iter();
+        let lean = Trace::collect(times.map(|&t| (t, lean(t))))
+            .ok_or(AnalysisError::NoSamplesInRange(signals.0[0].role))?;
         Ok(Self {
             peak_change_mm: Corner::ALL.map(change).into_iter().fold(0.0, f64::max),
+            baseline_mm,
+            baseline_source: attitude.baseline_source,
+            lean,
             signals,
-            attitude,
+        })
+    }
+
+    fn calibrate(&mut self, by: Option<&Calibration>) {
+        self.lean.change(|[front_roll, rear_roll, pitch]| {
+            let lean = Lean {
+                front_roll,
+                rear_roll,
+                pitch,
+            };
+            let lean = lean.calibrated(by);
+            [lean.front_roll, lean.rear_roll, lean.pitch]
+        });
+    }
+
+    fn lean(&self, time_ms: f64) -> Option<Lean> {
+        let [front_roll, rear_roll, pitch] = self.lean.at(time_ms)?;
+        Some(Lean {
+            front_roll,
+            rear_roll,
+            pitch,
         })
     }
 
     fn travel(&self, time_ms: f64) -> Option<WheelTravel> {
         let recorded_mm = sample_wheels(&self.signals, time_ms)?;
-        let change_mm =
-            PerCorner::from_fn(|c| recorded_mm.get(c) - self.attitude.baseline_mm.get(c));
+        let change_mm = PerCorner::from_fn(|c| recorded_mm.get(c) - self.baseline_mm.get(c));
         Some(WheelTravel {
             recorded_mm,
             change_mm,
         })
     }
+}
+
+/// RBR's position, height last. Its axes are those of the map.
+fn rbr_position(session: &Session) -> Option<[&Channel; 3]> {
+    let get = |name: &str| session.channels.get(name).filter(|c| c.varies());
+    Some([get("position.x")?, get("position.y")?, get("position.z")?])
 }
 
 fn sample_wheels(signals: &PerCorner<Signal>, time_ms: f64) -> Option<PerCorner<f64>> {

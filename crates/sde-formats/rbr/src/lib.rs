@@ -20,6 +20,9 @@
 //!   replay `.ini` sidecar describing the same run, since RSF/NGP has no
 //!   shared filename/folder convention between the two.
 //! - [`car_model`] — dimensions and outer panels of an installed car.
+//! - [`stage_files`] — finding the files of a stage in the install.
+//! - [`ground_mesh`] — the ground of a stage, from its `.col`.
+//! - [`driveline`] — the line along the middle of a stage, from its `.trk`.
 //! - [`setup`] — the `.lsp` car setup sheet RBR writes into
 //!   `SavedGames\`, which the replay `.ini` names for each run.
 //!
@@ -35,14 +38,19 @@
 #![allow(clippy::doc_markdown, clippy::too_long_first_doc_paragraph)]
 
 pub mod car_model;
+pub mod driveline;
 mod error;
+pub mod ground_mesh;
 pub mod ini;
 pub mod install;
 pub mod pairing;
 pub mod replay;
 pub mod setup;
+pub mod stage_files;
 
+pub use driveline::{parse_driveline, read_driveline, Driveline, DrivelinePoint};
 pub use error::RbrError;
+pub use ground_mesh::{parse_ground_mesh, read_ground_mesh, GroundMesh};
 pub use ini::Ini;
 pub use install::{
     read_ngp_settings, validate, InstallConfig, InstallPaths, MissingPath, NgpSettings,
@@ -54,3 +62,4 @@ pub use replay::{
     ResultInfo, StageInfo, Versions,
 };
 pub use setup::{parse_lsp, parse_lsp_str, LspEntry, LspSection, LspSetup};
+pub use stage_files::{find_stage_files, stage_id_in_recording, StageFiles};

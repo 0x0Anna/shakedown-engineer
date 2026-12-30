@@ -1,11 +1,9 @@
 # Format reference
 
-Layouts and pitfalls confirmed against real files or a reference parser. All
-binary formats are little-endian. Byte offsets are relative to the record.
-
-Reference parser for ported formats:
-[TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) (TDA, MIT).
-[ldparser](https://github.com/gotzl/ldparser) (GPL-3.0) is a cross-check only.
+Layouts and pitfalls. The MoTeC and iRacing layouts come from
+[TrackDataAnalysis](https://github.com/racer-coder/TrackDataAnalysis) (MIT) and were then checked
+on real files; most of the rest was worked out from the files themselves. All binary formats are little-endian. Byte offsets are relative to
+the record.
 
 ## MoTeC `.ld`
 
@@ -33,8 +31,12 @@ The file header points to a linked list of channel records.
 
 `value = raw * mul / (scale * 10^dec_pts) + offset`
 
-This is TDA's formula. ldparser's differs when `offset != 0`; do not use it.
-Untested on real data, since every file seen has `offset == 0`.
+Parsers disagree on where the offset goes: this follows TrackDataAnalysis, while
+[ldparser](https://github.com/gotzl/ldparser) adds it before multiplying by `mul`. No real file
+has settled it, since every one seen has `offset == 0`.
+
+A scale of 0 or an impossible `dec_pts` leaves nothing to divide by. Such samples are read as
+missing (NaN) and keep their place.
 
 ### Laps and units
 
@@ -75,8 +77,8 @@ order. Read their positions from the header.
 - Unit `%` is stored as 0..1 and multiplied by 100.
 - `Lat`, `Lon` and `Alt` are 0 without a GPS lock; `sde-ibt` filters those samples.
 - Every change of `Lap` is a boundary, including a drop to 0: the counter resets at
-  a rallycross start. This differs from TDA on purpose. The crossing time is
-  computed back from `LapDist` and `Speed`; `LapDist` resets each lap.
+  a rallycross start. The crossing time is computed back from `LapDist` and `Speed`;
+  `LapDist` resets each lap.
 - A Joker lap counts as a normal lap.
 - The YAML can be Latin-1, so non-ASCII names may come out garbled.
 
@@ -86,6 +88,10 @@ Written by the companion SimHub plugin; its `SCHEMA.md` is the specification.
 A `.tsv` plus a `.meta.json`. Units come from column name suffixes. Newer schema
 versions are refused. Discontinuities and rewinds are parsed but not used yet.
 Tested only with a hand-written fixture.
+
+Rows whose time is not a number or breaks the order are dropped, here and in AC Rally's CSV.
+Values that are not finite are read as missing (NaN) and keep their place, so that channels
+stay aligned.
 
 ## RBR / RallySimFans
 
@@ -126,11 +132,19 @@ Relative to the install root; each path can be overridden.
   `telemetry-NGP-Car_<slot>-<CarName>-Stage_<id>-<date>`.
 - The `.tsv` also has `totalSteps`, `stage`, `car` and `utcSystemTime`, and names
   longer than the 32 characters `.ld` keeps.
-
 - `LF|RF|LB|RB.deflection` is the length of the strut in metres, so it falls in
   compression. `position.x|y|z` is in metres with Z up. `yaw` is in radians, clockwise
-  from the car's rearward Y axis. RBR logs no camber. These meanings come from other
-  programs' descriptions; check them against a capture.
+  from the car's rearward Y axis. RBR logs no camber. Checked on two runs of the Mini JCW WRC:
+  `yaw` is within 0.1 degrees (median) of the direction driven, and `strutForce`, negative in
+  compression, falls with `deflection`.
+- `roll` and `pitch` are the car's angles against the horizon, in radians without a unit
+  label: roll positive with the left side up, pitch positive nose up. Checked against the
+  collision mesh of stage 434 in three runs of one car: slope and bank of the mesh plus
+  suspension travel explain 99% or more of both.
+- The body leans more than strut travel alone gives: 1.18 to 1.21 times on four runs of the Fiesta
+  WRC 2019, 1.16 on one of the Mini JCW WRC. In AC Rally it is 1.1 to 1.3 times for pitch.
+- `position` is on the axes of the stage files. On that stage its height was 0.44 m above the
+  mesh (0.40 to 0.48 m for 98% of samples).
 
 ### Car models
 
@@ -170,6 +184,50 @@ S-expressions: 16 sections, 274 entries in the captures.
 - `vecTopMountPosition` has three values. Trailing NUL bytes can occur.
 - Confirmed units: N/m, Pa, Ns/m, Nm, m. Angles and ratios are left without units.
 
+### Stage files
+
+In `Maps\`, as `track-<id>_<weather letter>.<ext>`, some in a folder per stage. `Tracks.ini`,
+or `Tracks<id>.ini` in the stage's folder, gives the path. The id is in a recording's file name
+(`-Stage_434-`); the weather letter is not, but the replay's `TrackSetting` seems to start with it
+(`562M_...`, seen in one file). Metres, Z up, on the axes of `position`. Worked out from the files:
+all 563 readable `.col` and all 775 `.trk` with content in one install parse.
+
+The weather variants of a stage nearly always have the same mesh: 193 of 203 stages.
+
+Some stages are protected: their `.col` and `.lbs` start with `01 a0 00 00` and are not readable
+(212 of 775 in one install). Leave those alone. `.trk` is plain in all of them.
+
+**`.trk`, the driveline:** `u32` 8, 3, 20, then the size of this part and the number of points. From
+20, 32 bytes per point: position (3 `f32`), tangent (3 `f32`, not of unit length), distance along the
+stage (`f32`) and one that is always 0. Points are mostly 10 to 20 m apart, but can be over 100 m.
+Other data follows. It runs within 5 cm of the mesh on 546 of 563 stages and floats 0.2 to 0.35 m
+above it on a few (331, 460, 461, 468, 474), so take height from the mesh.
+
+**`.col`, the ground that cars drive on:**
+
+- `OC7R`, `u32` 16, `u32` number of blocks (2 to 914), `u32` offset of a table with the offset of each
+  block, all from the start of the file.
+- From 0x10 there is a section with a tree over the blocks, two lists of level rectangles (possibly
+  water) and a list of line segments beside the road. None of it is needed for the ground. The
+  leaves of that tree hold leftovers in older stages, so use the table.
+- Block: two `u32` (tag), `u32` vertex count, `u32` offset of the vertices (20) and `u32` offset of
+  the tree, both from the start of the block. A vertex is 3 `f32`.
+- Tree node, 32 bytes: centre and half size of its box (6 `f32`), `u32` count, `u32` offset from
+  the start of the tree. Bit 0x200000 of the count only marks the root. Of the other bits, 0 means
+  two child nodes side by side at the offset, and anything else a leaf with that many triangles there.
+- Triangle, 18 bytes: three `u16` vertices, two `u16` that look like 15-bit colours, two `u8`
+  materials (two layers), and 6 bytes that look like each corner's place in the material maps. All
+  triangles lie inside the box of their leaf.
+- Corners run clockwise seen from above. Walls, undersides, repeated triangles (up to 13%) and a few
+  without area are included.
+
+**`.mat`:** `u32` number of sets (9: dry, damp and wet, each new, normal and worn). A set is a
+zero-terminated name, a `u32` number of maps, and per map `u32` width, `u32` height and the bytes,
+16 x 16. The materials of `.col` count these maps. What the values mean is unknown. Checked on four
+files; not read by any crate.
+
+Stages in `RX_CONTENT\Tracks` use another format, not looked into.
+
 ### Not parsed yet
 
 - **`.rpl`:** checksum at 0, length 4, version 8, driver 12 (16 bytes), map ID 28, car
@@ -185,14 +243,42 @@ S-expressions: 16 sections, 274 entries in the captures.
 From `acr_export --csv` in `acr_telemetry`; about 196 channels, game version 0.7.
 
 - Axes are Y-up: `g_force_x` lateral, `g_force_y` vertical, `g_force_z` longitudinal.
-- Always zero: damage, tyre wear, tyre zone temperatures, ride height, TC,
-  `abs_in_action`, engine brake, camber. Tyre core temperature stays near ambient.
-  Handbrake is not logged.
+- Always zero: damage, tyre wear, tyre zone temperatures, brake pressure, pad and disc life,
+  ride height, TC, `abs_in_action`, engine brake, camber. Handbrake is not logged.
+- `tyre_core_temp_*` starts at the air temperature and rises slowly: to about 60 °C in two
+  recordings of 4 to 7 minutes, but only to 17 °C in one from Sweden.
 - `abs` is a 0/1 flag. Brake temperature, wheel load and slip, suspension travel
   and tyre forces carry signal.
 - Old exports have wrong unit labels: temperatures are K, suspension travel m, slip
   angle rad. Labels are passed through unchanged.
 - `distance_traveled` is present only when the exporter could align it.
+- `car_pos_*` in the `.ld` is the mean of the contact points of the wheels on the ground. Older exports
+  have the car's own position there, or a mean that counts wheels in the air as zeros, which is
+  hundreds of metres off. So the contact points are used where there are any.
+- `roll` and `pitch` are the car's angles against the horizon in radians: roll positive with the
+  *right* side up, the opposite of RBR, and pitch positive nose up.
+- `tyre_contact_point_<wheel>_<axis>` (`tyre_contact_<axis>_<wheel>` in the `.ld`) is on the
+  ground, also below a wheel that is off it. In two recordings the plane through the four points plus
+  suspension travel explains 99.9% of pitch and 99% of roll. All zero before the car is
+  placed, in menus, and for wheels far off the ground, as in a roll-over.
+- `wheel_load_<wheel>` is exactly 0 for a wheel off the ground.
+- The stage is not in the CSV or `.ld`. The `.json` that `acr_telemetry` writes beside some recordings
+  has it as `track`. The app finds it by trying the contact points on the ground of every stage.
+- `tyre_contact_normal_<wheel>_<axis>` is the ground's normal, typically within 1 degree of that
+  plane.
+
+### Stage ground
+
+In `acr\Content\Paks`, as packages `DA_<Stage>BakedData<n>` in Unreal's IoStore containers, compressed
+with Oodle. 12 stages in game 0.7. `retoc` 0.1.5 unpacks them to a `.uexp` with the meshes and a
+`.uasset` with the names of the surface materials. Mods are in `Paks\~mods`, which `retoc` does not
+search. The layout is in the comments of `sde-formats/acr/src/baked.rs`, and was documented first by
+[acr-extrastages](https://github.com/cherrymcgerry/acr-extrastages).
+
+- Metres, Y up, on the axes of the telemetry. Contact points lie on the triangles to within a few
+  millimetres.
+- Import entries in the `.uasset` have 32 bytes, with the index of the name at 20 and its number at 24.
+- Triangle sizes run from 50 m to thousands on a few square metres.
 
 ### Saved setups
 

@@ -32,7 +32,9 @@ use sde_app::{axis, channel_list, graph, replay_check, setup_view};
 mod analysis_panel;
 mod assistant_panel;
 mod car_panel;
+mod elevation;
 mod player;
+mod stage_ground;
 
 slint::include_modules!();
 
@@ -207,6 +209,7 @@ struct AppState {
     assistant: assistant_panel::Assistant,
     /// The stage map and car view. `None` until a file is loaded.
     car_panel: Option<car_panel::CarPanel>,
+    stage_ground: stage_ground::StageGround,
 }
 
 /// How long a pause between scroll events ends the current gesture (so
@@ -273,7 +276,7 @@ type Width = (
 );
 
 /// Which panels and sections are open, as saved between launches.
-const LAYOUT_FLAGS: [Flag; 13] = [
+const LAYOUT_FLAGS: [Flag; 15] = [
     (
         "channels_panel_visible",
         AppWindow::get_channels_panel_visible,
@@ -310,6 +313,16 @@ const LAYOUT_FLAGS: [Flag; 13] = [
         AppWindow::set_math_open,
     ),
     ("map_open", AppWindow::get_map_open, AppWindow::set_map_open),
+    (
+        "elevation_open",
+        AppWindow::get_elevation_open,
+        AppWindow::set_elevation_open,
+    ),
+    (
+        "scene_open",
+        AppWindow::get_scene_open,
+        AppWindow::set_scene_open,
+    ),
     ("car_open", AppWindow::get_car_open, AppWindow::set_car_open),
     (
         "suspension_open",
@@ -496,6 +509,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
 
                 apply_install_root(&window, &state, root.clone());
+                stage_ground::search_again(&window, &state);
 
                 // Best-effort: failing to persist just means this root has to
                 // be re-picked next launch, not that it stops working now.
@@ -1199,6 +1213,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     player::connect(&window, &state);
+    stage_ground::connect(&window, &state);
     analysis_panel::connect(&window, &state);
     assistant_panel::connect(&window, &state);
 
@@ -2055,6 +2070,7 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     refresh_zoom_ui(window, state);
     refresh_axis_ui(window, state);
     refresh_setup_panel(window, state);
+    stage_ground::open(window, state, path);
     replot(window, state);
 }
 

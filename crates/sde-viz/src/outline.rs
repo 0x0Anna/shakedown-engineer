@@ -64,6 +64,16 @@ fn between_wheels(track: f64, wheel_width: f64) -> f64 {
 }
 
 impl Outline {
+    /// Highest point, in mm.
+    pub(crate) fn roof_mm(&self) -> f64 {
+        extent(self.side.body.iter().flatten().map(|p| p.1)).1
+    }
+
+    /// Half the width of the body, seen from above.
+    pub(crate) fn half_width_mm(&self) -> f64 {
+        self.top.extent().1
+    }
+
     /// A hatchback stretched to `geometry`.
     #[must_use]
     pub fn generic(geometry: &GeometryConfig) -> Self {

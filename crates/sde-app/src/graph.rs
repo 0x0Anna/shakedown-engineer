@@ -138,10 +138,11 @@ fn decimate_for_display(samples: Vec<(f64, f64)>, view_width: f64) -> Vec<(f64, 
         let mut max_s = samples[i];
         let mut j = i;
         while j < samples.len() && samples[j].0 < bucket_end {
-            if samples[j].1 < min_s.1 {
+            // A missing sample (NaN) stands only for a bucket without any other.
+            if samples[j].1 < min_s.1 || min_s.1.is_nan() {
                 min_s = samples[j];
             }
-            if samples[j].1 > max_s.1 {
+            if samples[j].1 > max_s.1 || max_s.1.is_nan() {
                 max_s = samples[j];
             }
             j += 1;
@@ -180,6 +181,23 @@ fn decimate_for_display(samples: Vec<(f64, f64)>, view_width: f64) -> Vec<(f64, 
     out
 }
 
+/// SVG path commands of a line through `points`. The line breaks at a missing
+/// one (NaN), which would otherwise make the whole path unreadable.
+fn line_commands(points: impl Iterator<Item = (f64, f64)>) -> String {
+    let mut commands = String::new();
+    let mut pen = 'M';
+    for (x, y) in points {
+        if x.is_finite() && y.is_finite() {
+            // `write!` to a String never fails.
+            let _ = write!(commands, "{pen} {x} {y} ");
+            pen = 'L';
+        } else {
+            pen = 'M';
+        }
+    }
+    commands
+}
+
 /// Build an SVG path (`M x y L x y L x y ...`) plotting `channel.values`
 /// against `channel.timecodes`, normalized into a `view_width` x
 /// `view_height` box. Y is flipped (SVG/Slint y grows downward, but a
@@ -191,8 +209,8 @@ fn decimate_for_display(samples: Vec<(f64, f64)>, view_width: f64) -> Vec<(f64, 
 /// that window alone, not the whole channel. `None` plots the full
 /// channel, as before.
 ///
-/// Returns `None` if the channel has no samples, or if `range` excludes
-/// every sample.
+/// Returns `None` if the channel has no samples, if `range` excludes every
+/// sample, or if all of them are missing (NaN).
 ///
 /// # Panics
 ///
@@ -228,20 +246,16 @@ pub fn build_plot(
         .iter()
         .map(|&(_, v)| v)
         .fold(f64::NEG_INFINITY, f64::max);
+    if raw_min > raw_max {
+        return None; // every sample is missing
+    }
     let (min_val, val_span) = value_scale(raw_min, raw_max);
 
-    let mut commands = String::new();
-    for (i, &(t, v)) in samples.iter().enumerate() {
+    let commands = line_commands(samples.iter().map(|&(t, v)| {
         let x = (t - min_time) / time_span * view_width;
         // flip: larger value -> smaller y (closer to top)
-        let y = view_height - (v - min_val) / val_span * view_height;
-        // `write!` to a String never fails.
-        let _ = if i == 0 {
-            write!(commands, "M {x} {y} ")
-        } else {
-            write!(commands, "L {x} {y} ")
-        };
-    }
+        (x, view_height - (v - min_val) / val_span * view_height)
+    }));
 
     Some(PlotData {
         commands,
@@ -319,11 +333,11 @@ pub fn time_at_distance(
     end: f64,
     target_distance: f64,
 ) -> Option<f64> {
-    let samples = windowed_samples(distance_channel, start, end);
-    if samples.is_empty() {
-        return None;
-    }
-    let (timecodes, values): (Vec<f64>, Vec<f64>) = samples.into_iter().unzip();
+    // Distance is what is searched here, so a missing one (NaN) has no place.
+    let (timecodes, values): (Vec<f64>, Vec<f64>) = windowed_samples(distance_channel, start, end)
+        .into_iter()
+        .filter(|(_, distance)| distance.is_finite())
+        .unzip();
     value_at_raw(&values, &timecodes, true, target_distance)
 }
 
@@ -686,24 +700,21 @@ pub fn build_lap_comparison_plot(
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &(_, v)| {
             (lo.min(v), hi.max(v))
         });
+    if raw_min > raw_max {
+        return None; // every sample is missing
+    }
     let (min_val, val_span) = value_scale(raw_min, raw_max);
     let mut values = per_range_samples.iter().flatten();
-    let whole = values.all(|(_, v)| v.fract() == 0.0);
+    let whole = values.all(|(_, v)| v.is_nan() || v.fract() == 0.0);
 
     let series = per_range_samples
         .into_iter()
         .filter(|samples| !samples.is_empty())
         .map(|samples| {
-            let mut commands = String::new();
-            for (i, &(t, v)) in samples.iter().enumerate() {
+            let commands = line_commands(samples.iter().map(|&(t, v)| {
                 let x = t / axis_span * view_width;
-                let y = view_height - (v - min_val) / val_span * view_height;
-                let _ = if i == 0 {
-                    write!(commands, "M {x} {y} ")
-                } else {
-                    write!(commands, "L {x} {y} ")
-                };
-            }
+                (x, view_height - (v - min_val) / val_span * view_height)
+            }));
             SeriesPlot { commands }
         })
         .collect();
@@ -734,14 +745,10 @@ pub fn value_at(channel: &Channel, t: f64) -> Option<f64> {
 
 /// Same as [`value_at`] but operating on raw slices, so it can be unit
 /// tested with synthetic data independent of `Channel`/parsing.
-///
-/// # Panics
-///
-/// Never panics in practice: `partial_cmp` only returns `None` for NaN
-/// operands, and telemetry timecodes are never NaN.
+/// `None` as well if `t` is not a number.
 #[must_use]
 pub fn value_at_raw(timecodes: &[f64], values: &[f64], interpolate: bool, t: f64) -> Option<f64> {
-    if timecodes.is_empty() || timecodes.len() != values.len() {
+    if timecodes.is_empty() || timecodes.len() != values.len() || t.is_nan() {
         return None;
     }
 
@@ -753,17 +760,11 @@ pub fn value_at_raw(timecodes: &[f64], values: &[f64], interpolate: bool, t: f64
         return Some(values[last_idx]);
     }
 
-    // `t` is strictly between the first and last timecode here, so
-    // binary_search's Err(insertion point) is guaranteed to be in
-    // 1..=last_idx, making `i0 = idx - 1` safe.
-    let idx = match timecodes.binary_search_by(|probe| probe.partial_cmp(&t).unwrap()) {
-        Ok(i) => return Some(values[i]),
-        Err(i) => i,
-    };
-    let i0 = idx - 1;
-    let i1 = idx;
+    // Between two samples for sorted timecodes, and still in bounds for others.
+    let i1 = timecodes.partition_point(|&probe| probe <= t).min(last_idx);
+    let i0 = i1.checked_sub(1)?;
 
-    if interpolate {
+    if interpolate && timecodes[i0] < t {
         let (t0, t1) = (timecodes[i0], timecodes[i1]);
         let (v0, v1) = (values[i0], values[i1]);
         let frac = (t - t0) / (t1 - t0);
@@ -788,7 +789,8 @@ pub fn value_at_raw(timecodes: &[f64], values: &[f64], interpolate: bool, t: f64
 /// suppressed just because it isn't varying right now.
 #[must_use]
 pub fn channel_has_data(channel: &Channel) -> bool {
-    !channel.values.is_empty() && channel.values.iter().any(|&v| v != 0.0)
+    // Missing samples (NaN) are no data either.
+    channel.values.iter().any(|&v| v != 0.0 && !v.is_nan())
 }
 
 /// Pick which channel to plot by default when a file is first loaded (the
@@ -1120,6 +1122,62 @@ mod tests {
         assert!(plot.commands.contains("L "));
         assert_eq!(plot.min_time, 0.0);
         assert_eq!(plot.max_time, 30.0);
+    }
+
+    #[test]
+    fn lookups_survive_missing_numbers() {
+        let mut dist = channel(true);
+        dist.timecodes = (0..=10).map(f64::from).collect();
+        dist.values = dist.timecodes.iter().map(|t| t * 10.0).collect();
+        for missing in [0, 5, 10] {
+            let mut dist = dist.clone();
+            dist.values[missing] = f64::NAN;
+            assert_eq!(time_at_distance(&dist, 0.0, 10.0, 52.0), Some(5.2));
+            assert_eq!(time_at_distance(&dist, 0.0, 10.0, f64::NAN), None);
+        }
+        dist.values.fill(f64::NAN);
+        assert_eq!(time_at_distance(&dist, 0.0, 10.0, 52.0), None);
+
+        // Never expected of timecodes, but no reason to go down.
+        let nan = f64::NAN;
+        for times in [[nan, 1.0, 2.0], [0.0, nan, 2.0], [0.0, 1.0, nan], [nan; 3]] {
+            for t in [-1.0, 0.0, 0.5, 1.0, 1.5, 3.0, nan] {
+                let _ = value_at_raw(&times, &[1.0, 2.0, 3.0], true, t);
+            }
+        }
+        // A sample hit exactly does not take in a missing neighbour.
+        assert_eq!(
+            value_at_raw(&[0.0, 1.0, 2.0], &[1.0, 2.0, nan], true, 1.0),
+            Some(2.0)
+        );
+    }
+
+    #[test]
+    fn missing_samples_break_the_line_and_hide_nothing() {
+        let mut c = channel(true);
+        c.values[1] = f64::NAN;
+        let plot = build_plot(&c, 100.0, 100.0, None).unwrap();
+        assert!(!plot.commands.contains("NaN"), "{}", plot.commands);
+        assert_eq!(plot.commands.matches('M').count(), 2);
+        let all = [(0.0, 30.0)];
+        let plot =
+            build_lap_comparison_plot(&c, 100.0, 100.0, &all, 30.0, AxisMode::Time, None).unwrap();
+        assert!(!plot.series[0].commands.contains("NaN"));
+
+        c.values.fill(f64::NAN);
+        assert!(!channel_has_data(&c));
+        assert!(build_plot(&c, 100.0, 100.0, None).is_none());
+        assert!(
+            build_lap_comparison_plot(&c, 100.0, 100.0, &all, 30.0, AxisMode::Time, None).is_none()
+        );
+
+        // Every other sample missing: the ones between must survive.
+        let samples = (0..10_000)
+            .map(|i| (f64::from(i), if i % 2 == 0 { f64::NAN } else { 1.0 }))
+            .collect();
+        let out = decimate_for_display(samples, 1000.0);
+        let missing = out.iter().filter(|s| s.1.is_nan()).count();
+        assert!(missing <= 1, "{missing} of {}", out.len());
     }
 
     #[test]

@@ -5,4 +5,5 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sde-acr = { path = "../sde-formats/acr" }
 sde-core = { path = "../sde-core" }

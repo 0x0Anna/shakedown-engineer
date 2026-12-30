@@ -313,7 +313,7 @@ fn referenced_channels(expr: &Expr, out: &mut Vec<String>) {
 /// (respecting `Channel::interpolate`), kept as its own small copy here
 /// so `sde-core` doesn't need to depend on `sde-app` for it.
 fn value_at(channel: &Channel, t: f64) -> Option<f64> {
-    if channel.timecodes.is_empty() {
+    if channel.timecodes.is_empty() || t.is_nan() {
         return None;
     }
     if t <= channel.timecodes[0] {
@@ -324,18 +324,13 @@ fn value_at(channel: &Channel, t: f64) -> Option<f64> {
         return Some(channel.values[last]);
     }
 
-    // `t` is strictly between the first and last timecode here, so
-    // binary_search's Err(insertion point) is guaranteed to be in
-    // 1..=last, making `i0 = idx - 1` safe.
-    let idx = match channel
+    // Between two samples for sorted timecodes, and still in bounds for others.
+    let idx = channel
         .timecodes
-        .binary_search_by(|probe| probe.partial_cmp(&t).unwrap())
-    {
-        Ok(i) => return Some(channel.values[i]),
-        Err(i) => i,
-    };
-    let i0 = idx - 1;
-    if channel.interpolate {
+        .partition_point(|&probe| probe <= t)
+        .min(last);
+    let i0 = idx.checked_sub(1)?;
+    if channel.interpolate && channel.timecodes[i0] < t {
         let (t0, t1) = (channel.timecodes[i0], channel.timecodes[idx]);
         let (v0, v1) = (channel.values[i0], channel.values[idx]);
         Some(v0 + (v1 - v0) * (t - t0) / (t1 - t0))

@@ -10,8 +10,13 @@ use sde_gis::{svg_path_commands, PositionSource, TrackPath, Viewport};
 use sde_rbr::car_model;
 use sde_viz::draw::{self, Axle, Drawing, Part};
 use sde_viz::scope::{self, Force, ForceSource, Scope};
-use sde_viz::{Body, CamberSource, CarPose, Outline, Replay, Steering, WheelTravel, YawSource};
+use sde_viz::{
+    scene, Attitude, Body, BodySource, CamberSource, CarPose, DimensionsSource, Ground,
+    GroundSource, Lift, Outline, Replay, Steepest, Steering, Surroundings, WheelTravel, YawSource,
+};
 
+use super::elevation::{self, Elevation};
+use super::stage_ground::Ground3d;
 use super::{
     current_ranges, refresh_zoom_ui, replot, series_color, AppState, AppWindow, AxleData,
     CarDrawingData, MapMarkerData, ShapeData,
@@ -24,6 +29,8 @@ const MAP_HEIGHT: f64 = 250.0;
 /// Clears the buttons and the caption, as routes run from corner to corner.
 const MAP_PADDING: f64 = 30.0;
 const MARKER_PX: f64 = 18.0;
+/// Size the car on the road is drawn at, as in `app.slint`.
+const SCENE_SIZE: [f64; 2] = [340.0, 230.0];
 /// A click further than this from the route does nothing.
 const CLICK_REACH_PX: f64 = 40.0;
 const MAX_MAP_ZOOM: f64 = 64.0;
@@ -64,6 +71,8 @@ pub fn analysis_config(car: Option<&RealCar>) -> AnalysisConfig {
 /// What the panel needs between cursor moves.
 pub struct CarPanel {
     replay: Replay,
+    elevation: Option<Elevation>,
+    steepest: Steepest,
     outline: Outline,
     /// The real car, if the shape and dimensions are its own.
     car_name: Option<String>,
@@ -99,6 +108,8 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
                 |car| car.outline.clone(),
             ),
             car_name: car.map(|car| car.name.clone()),
+            elevation: Elevation::new(session, &replay),
+            steepest: replay.steepest(),
             replay,
             key,
             zoom: 1.0,
@@ -119,7 +130,16 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         panel.times.clear();
         // Another file may have been shown in between.
         panel.scope_ranges = None;
-        panel.show(window, zoom);
+        panel.show(window, zoom, state.stage_ground.found());
+    }
+}
+
+/// Draw the same moment again, on ground that has been found since.
+pub fn redraw(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
+    let mut state = state.borrow_mut();
+    let state = &mut *state;
+    if let Some(panel) = state.car_panel.as_mut() {
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
@@ -127,24 +147,24 @@ pub fn refresh(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
 /// range has no such place.
 pub fn set_cursor(window: &AppWindow, state: &Rc<RefCell<AppState>>, times: Vec<Option<f64>>) {
     let mut state = state.borrow_mut();
-    let zoom = state.zoom;
+    let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.times = times;
-        panel.show(window, zoom);
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
 /// Zoom the map by `factor`, or back to the whole route for 0.
 pub fn zoom_map(window: &AppWindow, state: &Rc<RefCell<AppState>>, factor: f64) {
     let mut state = state.borrow_mut();
-    let zoom = state.zoom;
+    let state = &mut *state;
     if let Some(panel) = state.car_panel.as_mut() {
         panel.zoom = if factor > 0.0 {
             (panel.zoom * factor).clamp(1.0, MAX_MAP_ZOOM)
         } else {
             1.0
         };
-        panel.show(window, zoom);
+        panel.show(window, state.zoom, state.stage_ground.found());
     }
 }
 
@@ -200,6 +220,9 @@ fn clear(window: &AppWindow) {
     window.set_map_visible_commands("".into());
     window.set_map_markers(model(vec![]));
     window.set_map_status_text("".into());
+    elevation::clear(window);
+    window.set_scene_available(false);
+    window.set_scene(drawing_data(None));
     window.set_car_top(drawing_data(None));
     window.set_car_side(drawing_data(None));
     window.set_car_axles(model(vec![]));
@@ -214,13 +237,42 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> slint::ModelRc<T> {
 }
 
 impl CarPanel {
-    fn show(&mut self, window: &AppWindow, timeline_zoom: Option<(f64, f64)>) {
+    fn show(
+        &mut self,
+        window: &AppWindow,
+        timeline_zoom: Option<(f64, f64)>,
+        ground: Option<&Ground3d>,
+    ) {
         let poses: Vec<Option<CarPose>> = (0..self.key.1.len())
             .map(|i| Some(self.replay.pose(i, (*self.times.get(i)?)?)))
             .collect();
         self.show_map(window, &poses, timeline_zoom);
+        match &self.elevation {
+            Some(elevation) => elevation.show(window, &poses),
+            None => elevation::clear(window),
+        }
+        self.show_scene(window, &poses, ground);
         self.show_car(window, poses.iter().flatten().next());
         self.show_scope(window, timeline_zoom);
+    }
+
+    /// The first car there is, on its road.
+    fn show_scene(&self, window: &AppWindow, poses: &[Option<CarPose>], ground: Option<&Ground3d>) {
+        window.set_scene_available(self.elevation.is_some());
+        let mut cars = poses.iter().enumerate();
+        let car = cars.find_map(|(range, pose)| Some((range, pose.as_ref()?)));
+        let drawing = car.and_then(|(range, pose)| {
+            let road = self.elevation.as_ref().and_then(|e| e.road(range));
+            let around = Surroundings {
+                ground: ground.map(|g| &g.mesh),
+                surface: ground.and_then(|g| g.road.as_ref()),
+                road,
+            };
+            let geometry = self.replay.geometry();
+            scene(pose, geometry, &self.outline, around, SCENE_SIZE)
+        });
+        window.set_scene_empty(drawing.is_none());
+        window.set_scene(drawing_data(drawing));
     }
 
     fn show_map(
@@ -371,9 +423,9 @@ impl CarPanel {
             pose.map(|p| draw::top(p, geometry, &self.outline, peak)),
         ));
         window.set_car_side(drawing_data(
-            pose.and_then(|p| draw::side(p, geometry, &self.outline)),
+            pose.and_then(|p| draw::side(p, geometry, &self.outline, self.steepest)),
         ));
-        let wheels = pose.and_then(|p| p.travel).map(wheel_texts);
+        let wheels = pose.and_then(|p| Some(wheel_texts(p.travel?, p.lift)));
         window.set_car_wheel_texts(model(wheels.unwrap_or_default()));
         let axles = pose.map(|p| {
             [(Axle::Front, "Front", 0), (Axle::Rear, "Rear", 2)]
@@ -385,7 +437,13 @@ impl CarPanel {
                         CamberSource::EstimatedChange => "camber est.",
                     };
                     Some(AxleData {
-                        drawing: drawing_data(draw::axle(p, geometry, &self.outline, axle)),
+                        drawing: drawing_data(draw::axle(
+                            p,
+                            geometry,
+                            &self.outline,
+                            axle,
+                            self.steepest,
+                        )),
                         text: format!(
                             "{name} {word} {} | {}",
                             signed_degrees(camber.deg.0[left]),
@@ -406,7 +464,14 @@ impl CarPanel {
         };
 
         let mut lines = vec![steering_text(pose.steering)];
-        lines.extend(pose.body.map(body_text));
+        // Off its wheels, the suspension says nothing about the road.
+        let off_the_road = pose.attitude.is_some() && pose.ground.is_none();
+        lines.extend(pose.body.filter(|_| !off_the_road).map(body_text));
+        lines.extend(pose.attitude.map(attitude_text));
+        lines.extend(pose.ground.map(ground_text));
+        if off_the_road {
+            lines.push("Road not known".into());
+        }
         window.set_car_state_text(lines.join("\n").into());
 
         let mut notes = Vec::new();
@@ -415,15 +480,9 @@ impl CarPanel {
         }
         match self.replay.baseline() {
             Ok(baseline) => {
-                let car = self.car_name.as_deref().unwrap_or("a generic car");
-                notes.push(format!(
-                    "Roll and pitch are estimated from suspension travel on {car} \
-                     ({:.0} mm track, {:.0} mm wheelbase), and drawn up to {:.0}x larger. \
-                     Suspension travel is to scale.",
-                    f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
-                    geometry.wheelbase_mm,
-                    draw::EXAGGERATION,
-                ));
+                if let Some(body) = pose.body {
+                    notes.push(self.body_note(body.source));
+                }
                 notes.push(match pose.camber.map(|c| c.source) {
                     Some(CamberSource::Recorded) => "Camber is as recorded, left | right.".into(),
                     _ => "Camber is not recorded: this is the estimated change from level, \
@@ -449,6 +508,9 @@ impl CarPanel {
             }
             Err(e) => notes.push(format!("No suspension view: {e}.")),
         }
+        if let Some(note) = road_note(pose) {
+            notes.push(note.into());
+        }
         if pose
             .yaw
             .is_some_and(|y| y.source == YawSource::DirectionOfTravel)
@@ -460,6 +522,60 @@ impl CarPanel {
         }
         window.set_car_note_text(notes.join(" ").into());
     }
+
+    /// Where the roll and pitch against the road come from.
+    fn body_note(&self, source: BodySource) -> String {
+        let geometry = self.replay.geometry();
+        let car = match (self.car_name.as_deref(), self.replay.dimensions()) {
+            (Some(name), _) => name,
+            (None, DimensionsSource::ContactPoints) => "a car as large as its tyre contacts show",
+            (None, DimensionsSource::Given) => "a car of the size set",
+            (None, DimensionsSource::Generic) => "a generic car",
+        };
+        let car = format!(
+            "{car} ({:.0} mm track, {:.0} mm wheelbase)",
+            f64::midpoint(geometry.front_track_mm, geometry.rear_track_mm),
+            geometry.wheelbase_mm,
+        );
+        let factor = self.replay.calibration().and_then(|c| c.pitch);
+        let mut note = match (source, factor) {
+            (BodySource::Measured, _) => {
+                format!("Roll and pitch against the road are measured, and drawn on {car}")
+            }
+            (BodySource::Fitted, Some(line)) => format!(
+                "Roll and pitch against the road are estimated from suspension travel on {car}, \
+                 times {:.2} for tyres and struts, which fits this recording best. They are drawn",
+                line.factor
+            ),
+            _ => format!(
+                "Roll and pitch against the road are estimated from suspension travel alone on \
+                 {car}, so they are somewhat too small. They are drawn"
+            ),
+        };
+        note.push_str(&format!(
+            " up to {:.0}x larger. Suspension travel is to scale.",
+            draw::EXAGGERATION
+        ));
+        note
+    }
+}
+
+/// Where the road comes from, and what that means for wheels off it.
+fn road_note(pose: &CarPose) -> Option<&'static str> {
+    Some(match pose.ground.map(|g| g.source) {
+        Some(GroundSource::ContactPoints) => {
+            "The road is measured where the tyres touch it, and drawn to scale. So are wheels \
+             off the road, from the car's angles; how high it flies with all four off is not known."
+        }
+        Some(GroundSource::Suspension) => {
+            "The road is worked out from the car's recorded angles and its suspension, and drawn \
+             to scale. Wheels off the road do not show, as the log does not tell."
+        }
+        None if pose.attitude.is_some() => {
+            "The road is not known here, so the car is drawn on a level one."
+        }
+        None => return None,
+    })
 }
 
 #[allow(clippy::cast_possible_truncation)]
@@ -525,18 +641,26 @@ fn is_strut_length(travel: &WheelTravel) -> bool {
     travel.recorded_mm.0.iter().all(|mm| *mm < 0.0)
 }
 
-/// FL, FR, RL, RR: recorded travel, and the change from level.
-fn wheel_texts(travel: WheelTravel) -> Vec<slint::SharedString> {
+/// FL, FR, RL, RR: recorded travel, the change from level, and how high a wheel
+/// is off the road.
+fn wheel_texts(travel: WheelTravel, lift: Option<Lift>) -> Vec<slint::SharedString> {
     let sign = if is_strut_length(&travel) { -1.0 } else { 1.0 };
     let recorded = travel.recorded_mm.0.map(|mm| sign * mm);
     let PerCorner(change) = travel.change_mm;
+    let up = lift.map_or([0.0; 4], |l| l.height_mm.0);
     ["FL", "FR", "RL", "RR"]
         .into_iter()
         .zip(recorded.into_iter().zip(change))
-        .map(|(wheel, (mm, change))| {
+        .zip(up)
+        .map(|((wheel, (mm, change)), up)| {
             // Rounded first, and without the sign zero may have.
             let change = change.round() + 0.0;
-            format!("{wheel}\n{mm:.0} mm\n{change:+.0}").into()
+            let mut text = format!("{wheel}\n{mm:.0} mm\n{change:+.0}");
+            // Less is within what the height is known to.
+            if up >= 10.0 {
+                text.push_str(&format!("\n{:.0} cm up", up / 10.0));
+            }
+            text.into()
         })
         .collect()
 }
@@ -567,19 +691,42 @@ fn steering_text(steering: Option<Steering>) -> String {
     format!("Steering {amount}{side}")
 }
 
-fn body_text(body: Body) -> String {
-    let angle = |deg: f64, positive: &str, negative: &str| {
-        let size = format!("{:.1}\u{b0}", deg.abs());
-        // Which way means nothing once it rounds to level.
-        if size.starts_with("0.0") {
-            return size;
-        }
-        format!("{size} {}", if deg > 0.0 { positive } else { negative })
-    };
+fn angle_text(deg: f64, positive: &str, negative: &str) -> String {
+    let size = format!("{:.1}\u{b0}", deg.abs());
+    // Which way means nothing once it rounds to level.
+    if size.starts_with("0.0") {
+        return size;
+    }
+    format!("{size} {}", if deg > 0.0 { positive } else { negative })
+}
+
+fn roll_and_pitch(roll_deg: f64, pitch_deg: f64) -> String {
     format!(
-        "Estimated:\nroll {}\npitch {}",
-        angle(body.roll_deg, "right", "left"),
-        angle(body.pitch_deg, "nose up", "nose down")
+        "roll {}\npitch {}",
+        angle_text(roll_deg, "right", "left"),
+        angle_text(pitch_deg, "nose up", "nose down")
+    )
+}
+
+fn body_text(body: Body) -> String {
+    let angles = roll_and_pitch(body.roll_deg, body.pitch_deg);
+    let how = match body.source {
+        BodySource::Measured => "",
+        BodySource::Fitted | BodySource::Travel => " (est.)",
+    };
+    format!("Against the road{how}:\n{angles}")
+}
+
+fn attitude_text(attitude: Attitude) -> String {
+    let angles = roll_and_pitch(attitude.roll_deg, attitude.pitch_deg);
+    format!("Against level:\n{angles}")
+}
+
+fn ground_text(ground: Ground) -> String {
+    format!(
+        "Road:\nalong {}\nacross {}",
+        angle_text(ground.slope_deg, "uphill", "downhill"),
+        angle_text(ground.bank_deg, "to right", "to left")
     )
 }
 
@@ -596,9 +743,16 @@ fn drawing_data(drawing: Option<Drawing>) -> CarDrawingData {
     };
     let shape = |s: draw::Shape| {
         let (fill, stroke) = match s.part {
+            Part::Terrain => (none, rgb(58, 84, 74)),
+            Part::Road => (rgb(52, 55, 64), none),
+            Part::RoadLines => (none, rgb(150, 156, 170)),
+            Part::Path => (none, rgb(255, 64, 220)),
             Part::Ground => (none, rgb(85, 90, 102)),
             Part::Wheel => (rgb(16, 18, 22), rgb(150, 156, 170)),
             Part::Body => (rgb(47, 66, 94), rgb(78, 161, 255)),
+            Part::Skin => (rgb(38, 54, 78), none),
+            Part::Glass => (rgb(14, 18, 25), none),
+            Part::Tread => (rgb(28, 31, 38), none),
             Part::Window => (rgb(24, 30, 40), rgb(78, 120, 170)),
             Part::Arm | Part::Strut => (none, rgb(255, 158, 68)),
             Part::TravelScale => (none, rgb(110, 116, 130)),
@@ -634,10 +788,17 @@ mod tests {
             recorded_mm: PerCorner(recorded),
             change_mm: PerCorner([-41.0, -22.0, 41.0, 63.0]),
         };
-        let texts = wheel_texts(travel([-331.0, -309.0, -237.0, -216.0]));
+        let texts = wheel_texts(travel([-331.0, -309.0, -237.0, -216.0]), None);
         assert_eq!(texts[0], "FL\n331 mm\n-41");
-        let texts = wheel_texts(travel([-3.0, 109.0, 37.0, 16.0]));
-        assert_eq!(texts[0], "FL\n-3 mm\n-41", "travel around zero");
+        let lift = Lift {
+            height_mm: PerCorner([124.0, 0.0, 9.0, 0.0]),
+            front_roll_deg: 4.6,
+            rear_roll_deg: 0.0,
+            pitch_deg: 0.0,
+        };
+        let texts = wheel_texts(travel([-3.0, 109.0, 37.0, 16.0]), Some(lift));
+        assert_eq!(texts[0], "FL\n-3 mm\n-41\n12 cm up", "travel around zero");
+        assert_eq!(texts[2], "RL\n37 mm\n+41");
     }
 
     #[test]
@@ -684,10 +845,27 @@ mod tests {
         let body = Body {
             roll_deg: -1.25,
             pitch_deg: 0.04,
+            front_roll_deg: -1.3,
+            rear_roll_deg: -1.2,
+            source: BodySource::Fitted,
         };
         assert_eq!(
             body_text(body),
-            "Estimated:\nroll 1.2\u{b0} left\npitch 0.0\u{b0}"
+            "Against the road (est.):\nroll 1.2\u{b0} left\npitch 0.0\u{b0}"
+        );
+        let measured = Body {
+            source: BodySource::Measured,
+            ..body
+        };
+        assert!(body_text(measured).starts_with("Against the road:\n"));
+        let ground = Ground {
+            slope_deg: -4.4,
+            bank_deg: 2.1,
+            source: GroundSource::ContactPoints,
+        };
+        assert_eq!(
+            ground_text(ground),
+            "Road:\nalong 4.4\u{b0} downhill\nacross 2.1\u{b0} to right"
         );
     }
 }
