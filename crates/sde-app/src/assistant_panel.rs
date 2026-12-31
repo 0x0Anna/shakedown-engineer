@@ -64,6 +64,33 @@ impl Assistant {
             let _ = self.settings().save(&dir);
         }
     }
+
+    /// Whether the list of models starts with a line that asks for a choice.
+    /// Slint's box would otherwise show the first model as if it were chosen.
+    fn has_prompt(&mut self) -> bool {
+        let settings = self.settings();
+        let unchosen = settings.choice.has_typed_model() && settings.model().is_empty();
+        unchosen && !self.models.is_empty()
+    }
+
+    /// Take over the name of a model that was typed, entered or not.
+    fn use_typed_model(&mut self, model: &str) {
+        let model = model.trim();
+        let settings = self.settings();
+        if !settings.choice.has_typed_model() || settings.model() == model {
+            return;
+        }
+        settings.set_model(model);
+        self.save_settings();
+        if !model.is_empty() && !self.models.iter().any(|m| m == model) {
+            self.models.insert(0, model.to_string());
+        }
+    }
+}
+
+/// Not part of [`show_provider`], which may run while a name is being typed.
+fn show_model_name(window: &AppWindow, panel: &mut Assistant) {
+    window.set_assistant_model_name(panel.settings().model().into());
 }
 
 fn show_provider(window: &AppWindow, panel: &mut Assistant) {
@@ -71,17 +98,28 @@ fn show_provider(window: &AppWindow, panel: &mut Assistant) {
     let position = |c: &Choice| *c == settings.choice;
     let index = Choice::ALL.iter().position(position).unwrap_or(0);
     window.set_assistant_provider(i32::try_from(index).unwrap_or(0));
-    window.set_assistant_is_local(settings.choice.server_kind().is_some());
+    window.set_assistant_is_local(settings.choice.is_local());
+    window.set_assistant_has_address(settings.choice.has_address());
+    window.set_assistant_has_typed_model(settings.choice.has_typed_model());
     window.set_assistant_address(settings.address().into());
-    let labels: Vec<slint::SharedString> =
-        panel.models.iter().map(|m| short_model(m).into()).collect();
+    let label = |id: &String| match settings.choice {
+        // The maker is part of the name there.
+        Choice::OpenRouter | Choice::Custom => id.into(),
+        _ => short_model(id).into(),
+    };
+    let mut labels: Vec<slint::SharedString> = panel.models.iter().map(label).collect();
+    let has_prompt = panel.has_prompt();
+    if has_prompt {
+        labels.insert(0, "Choose a model".into());
+    }
     window.set_assistant_models(slint::ModelRc::new(slint::VecModel::from(labels)));
     let model = panel.models.iter().position(|m| m == settings.model());
+    let model = if has_prompt { Some(0) } else { model };
     window.set_assistant_model(model.and_then(|i| i32::try_from(i).ok()).unwrap_or(-1));
     window.set_assistant_destination(settings.destination(panel.conversation.is_empty()).into());
 }
 
-/// Fill the list of models, asking the server if a local one is chosen.
+/// Fill the list of models, asking the server if one is chosen.
 fn list_models(window: &AppWindow, panel: &mut Assistant) {
     panel.listing = None;
     let settings = panel.settings().clone();
@@ -121,6 +159,16 @@ fn models_listed(window: &AppWindow, panel: &mut Assistant) {
     panel.listing = None;
     let text = match result {
         Ok(models) if models.is_empty() => "The server has no model.".to_string(),
+        Ok(mut models) if panel.settings().choice.has_typed_model() => {
+            // Which one to pay for is the user's choice, listed or not.
+            let chosen = panel.settings().model().to_string();
+            if !chosen.is_empty() && !models.contains(&chosen) {
+                models.push(chosen);
+            }
+            models.sort();
+            panel.models = models;
+            String::new()
+        }
         Ok(models) => {
             if !models.iter().any(|m| m == panel.settings().model()) {
                 let first = first_choice(&models).cloned().unwrap_or_default();
@@ -217,6 +265,11 @@ fn ask(window: &AppWindow, state: &Rc<RefCell<AppState>>, text: &str) {
     if text.is_empty() || state.assistant.pending.is_some() {
         return;
     }
+    // It would be a surprise if the question went to, and was paid for with,
+    // another model than the name in the box.
+    let typed = window.get_assistant_model_name();
+    state.assistant.use_typed_model(&typed);
+    show_provider(window, &mut state.assistant);
     let settings = state.assistant.settings().clone();
     let provider = match settings.provider() {
         Ok(provider) => provider,
@@ -411,19 +464,30 @@ fn connect_provider(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
         let choice = usize::try_from(index).ok().and_then(|i| Choice::ALL.get(i));
         panel.settings().choice = choice.copied().unwrap_or_default();
         panel.save_settings();
+        show_model_name(&window, panel);
         list_models(&window, panel);
     });
     let (weak, shared) = (window.as_weak(), state.clone());
     window.on_assistant_model_chosen(move |index| {
         let Some(window) = weak.upgrade() else { return };
         let panel = &mut shared.borrow_mut().assistant;
+        let before = usize::from(panel.has_prompt());
         let model = usize::try_from(index)
             .ok()
-            .and_then(|i| panel.models.get(i).cloned());
+            .and_then(|i| panel.models.get(i.checked_sub(before)?).cloned());
         if let Some(model) = model {
             panel.settings().set_model(&model);
             panel.save_settings();
+            show_model_name(&window, panel);
         }
+        show_provider(&window, panel);
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_model_entered(move |model| {
+        let Some(window) = weak.upgrade() else { return };
+        let panel = &mut shared.borrow_mut().assistant;
+        panel.use_typed_model(&model);
+        show_model_name(&window, panel);
         show_provider(&window, panel);
     });
     let (weak, shared) = (window.as_weak(), state.clone());
@@ -440,7 +504,9 @@ fn connect_provider(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             models_listed(&window, &mut shared.borrow_mut().assistant);
         }
     });
-    list_models(window, &mut state.borrow_mut().assistant);
+    let panel = &mut state.borrow_mut().assistant;
+    show_model_name(window, panel);
+    list_models(window, panel);
 }
 
 pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {

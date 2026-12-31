@@ -1,7 +1,10 @@
-//! Sending a question to OpenAI, or to a local server that speaks its format.
+//! Sending a question to OpenAI, or to another server that speaks its format.
 //!
 //! OpenAI has no Rust SDK of its own; `async-openai` is the one its docs
 //! list. Requests are plain JSON, so that only the fields used here matter.
+//! The other servers are called without it: it would hide the status of an
+//! error that is not quite in OpenAI's format, and wait as long as a busy
+//! server says before reporting it.
 
 use std::time::Duration;
 
@@ -10,11 +13,13 @@ use async_openai::error::OpenAIError;
 use async_openai::Client;
 use serde_json::{json, Value};
 
-use crate::provider::Server;
+use crate::provider::{Server, ServerKind};
 use crate::{prompt, Answer, Question, Reply};
 
 /// Thinking included, so well above any answer.
 const MAX_TOKENS: u32 = 16_000;
+/// Room for the answer, a setup and some talk.
+const MIN_CONTEXT: u64 = 32_768;
 const TIMEOUT: Duration = Duration::from_secs(300);
 /// A local server may load the model first, and may run it on the processor.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -37,36 +42,50 @@ pub async fn ask(model: &str, question: &Question) -> Result<Answer, String> {
     read_openai(&response)
 }
 
-pub async fn ask_local(
+pub async fn ask_server(
     server: &Server,
     model: &str,
     question: &Question,
 ) -> Result<Answer, String> {
     if model.is_empty() {
-        return Err(format!("Choose a model of {} first.", server.kind.name()));
+        return Err(format!("Choose a model of {} first.", server.name()));
     }
-    let api = local(server, LOCAL_TIMEOUT)?;
-    let chat = api.chat();
-    let sent = chat.create_byot(local_request(model, question));
-    let response: Value = sent.await.map_err(|e| explain_local(server, &e))?;
-    read_local(&response)
+    // It answers nobody without one, so the question need not go out.
+    if server.kind == ServerKind::OpenRouter && server.key().is_none() {
+        return Err(key_problem(server));
+    }
+    let timeout = if server.is_nearby() {
+        LOCAL_TIMEOUT
+    } else {
+        TIMEOUT
+    };
+    let request = chat_request(server.kind, model, question);
+    let response = call(server, "/chat/completions", Some(&request), timeout).await?;
+    read_chat(server, &response)
 }
 
-/// The ids of the models a local server can answer with.
+/// The ids of the models a server can answer with.
 pub async fn models(server: &Server) -> Result<Vec<String>, String> {
-    let api = local(server, Duration::from_secs(10))?;
-    let list: Value = api
-        .models()
-        .list_byot()
-        .await
-        .map_err(|e| explain_local(server, &e))?;
-    let ids = list["data"].as_array().into_iter().flatten();
-    Ok(ids
+    let list = call(server, "/models", None, Duration::from_secs(10)).await?;
+    let models = list["data"].as_array().into_iter().flatten();
+    Ok(models
+        .filter(|m| server.kind != ServerKind::OpenRouter || is_usable(m))
         .filter_map(|m| m["id"].as_str())
         // These turn text into numbers and cannot answer.
         .filter(|id| !id.to_lowercase().contains("embed"))
         .map(String::from)
         .collect())
+}
+
+/// Whether a model of OpenRouter takes everything in [`chat_request`], which
+/// is refused otherwise, and has room for a setup next to the answer.
+fn is_usable(model: &Value) -> bool {
+    let supported = model["supported_parameters"].as_array();
+    let takes = |name: &str| supported.is_some_and(|all| all.iter().any(|p| p == name));
+    ["structured_outputs", "response_format", "max_tokens"]
+        .into_iter()
+        .all(takes)
+        && model["context_length"].as_u64().unwrap_or(0) >= MIN_CONTEXT
 }
 
 fn client(config: OpenAIConfig, http: reqwest::ClientBuilder) -> Result<Api, String> {
@@ -78,20 +97,49 @@ fn client(config: OpenAIConfig, http: reqwest::ClientBuilder) -> Result<Api, Str
     Ok(Client::build(http, config))
 }
 
-/// Everything the configuration would take from the environment is meant for
-/// OpenAI, so all of it is replaced: a local server never gets OpenAI's key.
-fn local(server: &Server, timeout: Duration) -> Result<Api, String> {
-    let key = std::env::var(server.kind.key_variable()).unwrap_or_default();
-    let key = if key.is_empty() { "none" } else { &key };
-    let config = OpenAIConfig::new()
-        .with_api_base(server.url.as_str())
-        .with_api_key(key)
-        .with_org_id("")
-        .with_project_id("");
-    client(
-        config,
-        reqwest::Client::builder().timeout(timeout).no_proxy(),
-    )
+/// Send `body` to a server, or get what is at `path` without one. Only the
+/// server's own key goes with it, never OpenAI's.
+async fn call(
+    server: &Server,
+    path: &str,
+    body: Option<&Value>,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let mut http = reqwest::Client::builder()
+        .timeout(timeout)
+        // As above, a key should not be passed on.
+        .redirect(reqwest::redirect::Policy::none());
+    if server.is_nearby() {
+        http = http.no_proxy();
+    }
+    let http = http
+        .build()
+        .map_err(|e| format!("The request could not be started: {e}"))?;
+    let url = server.endpoint(path);
+    let mut request = match body {
+        Some(body) => http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(body.to_string()),
+        None => http.get(url),
+    };
+    if let Some(key) = server.key() {
+        request = request.bearer_auth(key);
+    }
+    let response = request.send().await.map_err(|e| unreachable(server, &e))?;
+    let status = response.status();
+    let text = response.text().await.map_err(|e| unreachable(server, &e))?;
+    let body: Option<Value> = serde_json::from_str(&text).ok();
+    if !status.is_success() {
+        return Err(refused(server, status.as_u16(), &body.unwrap_or_default()));
+    }
+    body.ok_or_else(|| {
+        format!(
+            "The answer of {} could not be read. Is {} its address?",
+            server.name(),
+            server.url
+        )
+    })
 }
 
 fn talk(question: &Question) -> Vec<Value> {
@@ -134,18 +182,33 @@ fn local_schema() -> Value {
     schema
 }
 
-fn local_request(model: &str, question: &Question) -> Value {
+fn chat_request(kind: ServerKind, model: &str, question: &Question) -> Value {
     let mut messages = vec![json!({"role": "system", "content": prompt::SYSTEM})];
     messages.extend(talk(question));
-    json!({
+    // Services may refuse a schema with a pattern.
+    let schema = if kind.is_local() {
+        local_schema()
+    } else {
+        schema()
+    };
+    let mut request = json!({
         "model": model,
         "messages": messages,
         "response_format": {"type": "json_schema", "json_schema": {
-            "name": "reply", "strict": true, "schema": local_schema(),
+            "name": "reply", "strict": true, "schema": schema,
         }},
-        "max_tokens": MAX_TOKENS,
         "stream": false,
-    })
+    });
+    // Some custom servers know this by another name, and some refuse it if it
+    // leaves no room for the question. Without it their own limit applies.
+    if kind != ServerKind::Custom {
+        request["max_tokens"] = MAX_TOKENS.into();
+    }
+    if kind == ServerKind::OpenRouter {
+        // Only hosts of the model that keep to the schema.
+        request["provider"] = json!({"require_parameters": true});
+    }
+    request
 }
 
 /// The schema of [`Reply`] as strict mode wants it: in one piece, and with
@@ -201,14 +264,24 @@ fn read_openai(response: &Value) -> Result<Answer, String> {
     answer(&text, &usage["input_tokens"], &usage["output_tokens"])
 }
 
-fn read_local(response: &Value) -> Result<Answer, String> {
+fn read_chat(server: &Server, response: &Value) -> Result<Answer, String> {
     let choice = &response["choices"][0];
+    // OpenRouter also reports errors in answers with status 200.
+    for body in [response, choice] {
+        if !body["error"].is_null() {
+            return Err(refused(server, 200, body));
+        }
+    }
     match choice["finish_reason"].as_str() {
         Some("stop") => {}
+        Some("length") if !server.kind.is_local() => return Err(CUT_OFF.into()),
         Some("length") => {
             return Err(format!(
                 "{CUT_OFF} Loading the model with a longer context also helps."
             ))
+        }
+        Some("content_filter") => {
+            return Err(format!("A filter of {} stopped the answer.", server.name()))
         }
         _ => return Err(INCOMPLETE.into()),
     }
@@ -252,50 +325,68 @@ fn explain(error: &OpenAIError) -> String {
     }
 }
 
-fn explain_local(server: &Server, error: &OpenAIError) -> String {
-    let name = server.kind.name();
-    let no_key = || {
-        let variable = server.kind.key_variable();
-        format!("{name} wants a key. Set the {variable} environment variable and restart the app.")
-    };
-    let said = match error {
-        OpenAIError::ApiError(e) if e.status_code.as_u16() == 401 => return no_key(),
-        OpenAIError::ApiError(e) => e.api_error.message.clone(),
-        // Not quite OpenAI's format: llama.cpp's codes are numbers, and
-        // LM Studio may send `{"error": "text"}`.
-        OpenAIError::JSONDeserialize(_, body) => {
-            let body: Value = serde_json::from_str(body).unwrap_or_default();
-            let error = &body["error"];
-            if error["code"] == 401 {
-                return no_key();
-            }
-            let said = error.as_str().or(error["message"].as_str());
-            said.unwrap_or("something this app cannot read").to_string()
-        }
-        OpenAIError::Reqwest(e) if e.is_timeout() => {
-            return format!("{name} took too long to answer.")
-        }
-        _ => {
-            return format!(
-                "{name} does not answer at {}. Is its server running?",
-                server.url
-            )
-        }
-    };
+fn key_problem(server: &Server) -> String {
+    let (name, variable) = (server.name(), server.kind.key_variable());
+    if server.key().is_some() {
+        return format!("{name} did not accept the key in {variable}.");
+    }
+    format!("{name} wants a key. Set the {variable} environment variable and restart the app.")
+}
+
+fn unreachable(server: &Server, error: &reqwest::Error) -> String {
+    let name = server.name();
+    if error.is_timeout() {
+        return format!("{name} took too long to answer.");
+    }
+    if server.kind == ServerKind::OpenRouter {
+        return "OpenRouter could not be reached.".into();
+    }
+    format!(
+        "{name} does not answer at {}. Is its server running?",
+        server.url
+    )
+}
+
+/// What went wrong, for the user, by the HTTP status and the body.
+fn refused(server: &Server, status: u16, body: &Value) -> String {
+    let name = server.name();
+    let error = &body["error"];
+    let is = |code: u16| status == code || error["code"] == code;
+    if is(401) {
+        return key_problem(server);
+    }
+    // Not all keep to OpenAI's format: LM Studio may send `{"error": "text"}`.
+    let said = said_in(error)
+        .or(body["message"].as_str())
+        .or(body["detail"].as_str())
+        .map_or_else(|| format!("HTTP status {status}"), String::from);
     let short: String = said.chars().take(300).collect();
-    if said.to_lowercase().contains("context") {
+    if server.kind.is_local() && said.to_lowercase().contains("context") {
         return format!(
             "The question does not fit the model's context. Load it in {name} with a longer one, \
              16384 or more. It said: {short}"
         );
     }
+    if is(429) {
+        return format!(
+            "{name} or this model is at its limit. Try again in a minute, or choose another \
+             model. It said: {short}"
+        );
+    }
     format!("{name} answered: {short}")
+}
+
+/// What an error says. OpenRouter's own message for one of a model's host is
+/// only that there was one; what the host said is next to it.
+fn said_in(error: &Value) -> Option<&str> {
+    let host = error["metadata"]["raw"].as_str().filter(|s| !s.is_empty());
+    host.or(error["message"].as_str()).or(error.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Conversation, ServerKind};
+    use crate::Conversation;
     use std::io::{Read as _, Write as _};
 
     const REPLY: &str = r#"{"answer":"Softer.","recommendations":[]}"#;
@@ -352,7 +443,7 @@ mod tests {
         });
         let (server, sent) = serve(200, &body.to_string());
         let question = talk.question(None, Some("SETUP"), "Two?");
-        let answer = run(ask_local(&server, "m", &question)).unwrap();
+        let answer = run(ask_server(&server, "m", &question)).unwrap();
         assert_eq!((answer.reply, answer.input_tokens), (reply, 7));
 
         let sent = sent.join().unwrap();
@@ -369,7 +460,7 @@ mod tests {
         let question = Conversation::default().question(None, None, "?");
         let fails = |status, body: &str| {
             let (server, sent) = serve(status, body);
-            let error = run(ask_local(&server, "m", &question)).unwrap_err();
+            let error = run(ask_server(&server, "m", &question)).unwrap_err();
             sent.join().unwrap();
             error
         };
@@ -382,6 +473,63 @@ mod tests {
         let closed = Server::new(ServerKind::LmStudio, "127.0.0.1:1").unwrap();
         let error = run(models(&closed)).unwrap_err();
         assert!(error.contains("server running"), "{error}");
+    }
+
+    #[test]
+    fn openrouter_is_asked_for_hosts_and_models_that_keep_to_the_schema() {
+        let question = Conversation::default().question(None, None, "?");
+        let request = chat_request(ServerKind::OpenRouter, "a/b", &question);
+        assert_eq!(request["provider"]["require_parameters"], true);
+        assert!(!request.to_string().contains("\"pattern\""));
+        let request = chat_request(ServerKind::Custom, "a/b", &question);
+        assert!(request.get("provider").is_none());
+
+        assert!(request.get("max_tokens").is_none());
+
+        let all = ["structured_outputs", "response_format", "max_tokens"];
+        let body = json!({"data": [
+            {"id": "a/b", "context_length": 131_072, "supported_parameters": all},
+            {"id": "a/short", "context_length": 16_384, "supported_parameters": all},
+            {"id": "a/no-limit", "context_length": 131_072, "supported_parameters": all[..2]},
+        ]});
+        let (mut server, sent) = serve(200, &body.to_string());
+        server.kind = ServerKind::OpenRouter;
+        assert_eq!(run(models(&server)).unwrap(), ["a/b"]);
+        assert!(sent.join().unwrap().starts_with("GET /v1/models "));
+    }
+
+    #[test]
+    fn a_custom_provider_answers_and_fails_under_its_host() {
+        let question = Conversation::default().question(None, None, "?");
+        let ask = |status, body: Value| {
+            let (mut server, sent) = serve(status, &body.to_string());
+            server.kind = ServerKind::Custom;
+            let result = run(ask_server(&server, "m", &question));
+            sent.join().unwrap();
+            result
+        };
+        let done = json!({"choices": [{"finish_reason": "stop", "message": {"content": REPLY}}]});
+        assert_eq!(ask(200, done).unwrap().reply.answer, "Softer.");
+        let error = json!({"error": {"message": "No credits", "code": 402}});
+        for status in [200, 402] {
+            let said = ask(status, error.clone()).unwrap_err();
+            assert_eq!(said, "127.0.0.1 answered: No credits");
+        }
+        let busy = json!({"error": {"message": "Provider returned error", "code": 429,
+            "metadata": {"raw": "m is rate-limited upstream"}}});
+        for status in [200, 429] {
+            let said = ask(status, busy.clone()).unwrap_err();
+            assert!(said.contains("another model") && said.ends_with("limited upstream"));
+        }
+        let locked = ask(401, json!({"detail": "Not authenticated"})).unwrap_err();
+        assert!(locked.contains("CUSTOM_API_KEY"), "{locked}");
+        let odd = ask(422, json!({"detail": "No such model"})).unwrap_err();
+        assert!(odd.ends_with("No such model"));
+        assert!(ask(404, json!([]))
+            .unwrap_err()
+            .ends_with("HTTP status 404"));
+        let cut = json!({"choices": [{"finish_reason": "length"}]});
+        assert_eq!(ask(200, cut).unwrap_err(), CUT_OFF);
     }
 
     #[test]

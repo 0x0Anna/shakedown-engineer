@@ -48,8 +48,8 @@ Working in the app:
 - **Setups** — a `.lsp` parser, a sim-agnostic setup model, a diff engine, and
   a setup panel that auto-resolves the loaded run's sheet and can show only
   what differs from another.
-- **Assistant** — ask Claude, an OpenAI model or a local one (LM Studio,
-  llama.cpp) about the run on the charts and the open setup. It
+- **Assistant** — ask Claude, an OpenAI model, a local one (LM Studio,
+  llama.cpp), or one behind OpenRouter or any OpenAI-compatible server, about the run on the charts and the open setup. It
   answers and recommends changes; tick the ones to try and save them as a new
   setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
   checked against the setup first, and a file that is replaced is backed up to
@@ -100,6 +100,15 @@ goes.
 - **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
   is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`
   (on Linux, `~/.config/sde-app/assistant.txt`).
+- **OpenRouter**, on your own account: set `OPENROUTER_API_KEY`, then pick a model
+  or type its name, such as `vendor/model`, and press Use. The list has the models
+  that support structured outputs and have the context the assistant needs. OpenRouter passes a
+  question on to a host of that model.
+- **Custom**, any other server with OpenAI's chat completions format: enter its
+  address, such as `https://api.example.com/v1`, and press Connect. If it wants a
+  key, set `CUSTOM_API_KEY`; it goes to whichever address is entered. If the server
+  does not list its models, type the name and press Use. The model must support
+  structured outputs (`response_format` with a JSON schema).
 - **LM Studio** or **llama.cpp**, on this computer or another one in your
   network: start the server, then press Connect. For another computer, enter its
   address, such as `192.168.1.5:1234`, and let its server accept connections from
@@ -119,8 +128,10 @@ goes.
   sends no temperature, so the values in the model's file apply. In LM Studio, set
   the reasoning effort to high where you load the model.
 
-  If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`. The keys for
-  Claude and OpenAI are never sent to it.
+  If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`.
+
+Keys are read from the environment when needed and never saved. Each is sent only to
+the provider it is for. Restart the app after setting one.
 
 A question sends your text, the analysis of the run (with the car and venue
 names) and the setup's values. The recording, the driver's name, file names and
@@ -138,7 +149,7 @@ crates/
 ├── sde-formats/rbr/     # RBR/RSF files: install paths, replay .ini, .lsp setups, car models, stage ground
 ├── sde-core/            # Session/Channel/Lap data model, wraps sde-formats
 ├── sde-setup/           # Sim-agnostic setup model, diff engine, saving changes, per-sim adapters
-├── sde-assistant/       # Questions to Claude, OpenAI or a local model, and the setup changes they recommend
+├── sde-assistant/       # Questions to Claude, OpenAI, OpenRouter, a local or a custom server, and the setup changes they recommend
 ├── sde-analysis/        # Vehicle analysis and engineer report
 ├── sde-gis/             # Track path, corners, map overlays, GeoJSON, stage ground and road
 ├── sde-viz/             # Car pose from logged channels, its 2D drawings and the 3D road view

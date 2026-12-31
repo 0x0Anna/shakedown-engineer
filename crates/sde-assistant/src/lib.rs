@@ -13,11 +13,13 @@
 //!
 //! # Who answers
 //!
-//! A [`Provider`]: Claude, a model of OpenAI, or one that LM Studio or
-//! llama.cpp runs locally. The account for Claude is whatever the Anthropic
+//! A [`Provider`]: Claude, a model of OpenAI, one that LM Studio or llama.cpp
+//! runs locally, or one behind OpenRouter or another server that speaks
+//! OpenAI's format. The account for Claude is whatever the Anthropic
 //! SDK finds: `ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`. OpenAI's
-//! key is `OPENAI_API_KEY`. This crate neither stores nor logs them, and a
-//! local server gets neither.
+//! key is `OPENAI_API_KEY`, OpenRouter's `OPENROUTER_API_KEY`, and that of a
+//! custom provider `CUSTOM_API_KEY`. This crate neither stores nor logs them,
+//! and each goes only to the provider it is for.
 
 // As in the rest of the workspace: these fire on product names and on the
 // context-first doc style.

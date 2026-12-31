@@ -20,7 +20,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; saved setups load in both games |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
-| Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
+| Questions to Claude, OpenAI, OpenRouter, a local model or a custom server, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, and with a short question to free models on OpenRouter; the others only against stand-ins |
 | Track path, corners, overlays, GeoJSON, ground meshes | `sde-gis` | Done; corners and overlays have no screen |
 | Stage ground: RBR `.col` and `.trk`, AC Rally's collision meshes | `sde-formats/rbr`, `sde-formats/acr` | Done; protected RBR stages are left alone, and no modded AC Rally stage has been tried |
 | Car pose from logged data, on the slope of the road, lifted wheels, 2D views, 3D view on the stage's ground, elevation profile | `sde-viz` | Done; what is left is under "Car on the ground" |
@@ -222,7 +222,7 @@ sde-cli       sde-app                   command line tools, Slint GUI
   laps, belongs in `sde-core`; fixing one format's bad data belongs in its crate.
 - Per-sim setup adapters live in `sde-setup` and read the format crates' types.
 - Only `sde-assistant` uses the network: when the user asks a question, and to list
-  the models of a local server the user chose.
+  the models of a server the user chose (local, OpenRouter or custom).
 - `sde-core` does not know about replays; `sde-app` pairs a session with one.
 - Arithmetic belongs in Rust, not in `.slint` markup.
 

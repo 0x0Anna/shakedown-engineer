@@ -159,7 +159,10 @@ export component AppWindow inherits Window {
     in property <string> assistant-save-text: ""; // how the last save went
     in property <bool> assistant-save-failed: false;
     in-out property <int> assistant-provider: 0;
-    in property <bool> assistant-is-local: false; // a server with an address
+    in property <bool> assistant-is-local: false; // slower to answer
+    in property <bool> assistant-has-address: false; // a server the user locates
+    in property <bool> assistant-has-typed-model: false;
+    in-out property <string> assistant-model-name: "";
     in-out property <string> assistant-address: "";
     in property <[string]> assistant-models: [];
     in-out property <int> assistant-model: -1;
@@ -167,6 +170,7 @@ export component AppWindow inherits Window {
     in property <string> assistant-destination: ""; // where a question goes
     callback assistant-provider-chosen(int);
     callback assistant-model-chosen(int);
+    callback assistant-model-entered(string);
     callback assistant-address-entered(string);
     callback assistant-models-listed(); // from the thread that waits for the list
     in-out property <string> assistant-question: "";
@@ -1745,10 +1749,10 @@ export component AppWindow inherits Window {
                                 height: 32px;
                                 spacing: 4px;
                                 ComboBox {
-                                    width: root.assistant-models.length > 0 ? 112px : root.assistant-width - 16px;
+                                    width: root.assistant-models.length > 0 ? 124px : root.assistant-width - 16px;
                                     accessible-label: "Who answers";
                                     enabled: !root.assistant-busy;
-                                    model: ["Claude", "OpenAI", "LM Studio", "llama.cpp"];
+                                    model: ["Claude", "OpenAI", "OpenRouter", "LM Studio", "llama.cpp", "Custom"];
                                     current-index <=> root.assistant-provider;
                                     selected => { root.assistant-provider-chosen(self.current-index); }
                                 }
@@ -1762,7 +1766,7 @@ export component AppWindow inherits Window {
                                     selected => { root.assistant-model-chosen(self.current-index); }
                                 }
                             }
-                            if root.assistant-is-local: HorizontalLayout {
+                            if root.assistant-has-address: HorizontalLayout {
                                 height: 32px;
                                 spacing: 4px;
                                 LineEdit {
@@ -1776,6 +1780,23 @@ export component AppWindow inherits Window {
                                     text: "Connect";
                                     enabled: !root.assistant-busy;
                                     clicked => { root.assistant-address-entered(root.assistant-address); }
+                                }
+                            }
+                            if root.assistant-has-typed-model: HorizontalLayout {
+                                height: 32px;
+                                spacing: 4px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    accessible-label: "Model name";
+                                    placeholder-text: "Model, if not picked above";
+                                    enabled: !root.assistant-busy;
+                                    text <=> root.assistant-model-name;
+                                    accepted(model) => { root.assistant-model-entered(model); }
+                                }
+                                Button {
+                                    text: "Use";
+                                    enabled: !root.assistant-busy;
+                                    clicked => { root.assistant-model-entered(root.assistant-model-name); }
                                 }
                             }
                             if root.assistant-server-text != "": Text {
