@@ -266,8 +266,8 @@ pub fn check(
         let step = acr::step(setup, &g.key);
         let number = step.map_or(asked, |s| (asked / s).round() * s);
         let limit = limits.get(&g.key, &entry.key);
-        let note =
-            check_number(number, &numbers, limit).map_err(|why| format!("{label}: {why}"))?;
+        let note = check_number(number, entry.value.as_number(), &numbers, limit)
+            .map_err(|why| format!("{label}: {why}"))?;
         let rounded = step
             .filter(|_| number.to_bits() != asked.to_bits())
             .map(|s| {
@@ -303,7 +303,12 @@ pub fn check(
 }
 
 /// `known` is in ascending order and has at least the current value.
-fn check_number(to: f64, known: &[f64], limit: Option<Limit>) -> Result<Option<String>, String> {
+fn check_number(
+    to: f64,
+    now: Option<f64>,
+    known: &[f64],
+    limit: Option<Limit>,
+) -> Result<Option<String>, String> {
     let (Some(&low), Some(&high)) = (known.first(), known.last()) else {
         return Err("it has no number now.".into());
     };
@@ -335,14 +340,20 @@ fn check_number(to: f64, known: &[f64], limit: Option<Limit>) -> Result<Option<S
     if limit.is_some() || (low..=high).contains(&to) {
         return Ok(None);
     }
-    Ok(Some(if known.len() == 1 {
-        "All of this car's setups have the current value, so the range is not known.".into()
+    let direction = if now.is_some_and(|now| to < now) {
+        "decrease"
     } else {
-        format!(
-            "Outside the {} to {} in this car's setups.",
-            show(low),
-            show(high)
-        )
+        "increase"
+    };
+    let caveat = format!(
+        "The game's range is not known, so take this as \"{direction}\" and use the nearest value \
+         it offers."
+    );
+    Ok(Some(if known.len() == 1 {
+        caveat
+    } else {
+        let (low, high) = (show(low), show(high));
+        format!("Outside the {low} to {high} in this car's setups. {caveat}")
     }))
 }
 
@@ -783,8 +794,11 @@ mod tests {
         assert_eq!(ok.change.key, "FrontRollBarStiffness");
         assert_eq!(ok.note, None);
         let outside = check("Car", "FrontRollBarStiffness", "20000").unwrap();
-        assert!(outside.note.unwrap().contains("7000 to 16000"));
-        assert!(check("Car", "Lock", "0.6").unwrap().note.is_some());
+        let note = outside.note.unwrap();
+        assert!(note.contains("7000 to 16000") && note.contains("\"increase\""));
+        let unknown = |v| check("Car", "Lock", v).unwrap().note.unwrap();
+        assert!(unknown("0.6").contains("\"increase\""));
+        assert!(unknown("0.59").contains("\"decrease\""));
 
         assert!(check("Drive", "DropGearId", "12").is_ok());
         for (group, key, value) in [

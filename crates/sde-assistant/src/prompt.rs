@@ -47,7 +47,9 @@ choices only from it.
 - Where there is a column \"game allows\", a value outside of it is refused. Compare each new value \
 with it before you answer. The car's setups may use only a part of it, and the rest is open to you too.
 - Where the game's limits are not given, stay inside what this car's setups use. A value that is \
-already at the end of that has no known room further that way, so prefer another change.
+already at the end of that has no known room further that way, so prefer another change. If you do \
+go beyond it, or all setups have the same value, still give a specific value, but say in the answer \
+that the range is not known and that the direction, increase or decrease, matters more than the number.
 - Brake disc, caliper and pads of a wheel go together. To change a disc or caliper, take a whole \
 set listed below the table, with one of its pads, as changes of one recommendation.
 - Only what is in the table can be changed. If the driver asks for another part, say that the app cannot change it.
