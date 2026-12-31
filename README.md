@@ -52,7 +52,9 @@ Working in the app:
   llama.cpp), or one behind OpenRouter or any OpenAI-compatible server, about the run on the charts and the open setup. It
   answers and recommends changes; tick the ones to try and save them as a new
   setup or over the open one, in RBR's `.lsp` or AC Rally's save. Every value is
-  checked against the setup first, and a file that is replaced is backed up to
+  checked against the setup first, and in RBR against the limits in the car's own files. If a
+  model recommends something that cannot be used, it is asked once more to correct it, which
+  takes a second request. A file that is replaced is backed up to
   `%APPDATA%\sde-app\setup-backups` (on Linux, `~/.config/sde-app/setup-backups`).
   Close AC Rally before saving to it.
 - **Assetto Corsa Rally** — telemetry from [acr_telemetry](https://github.com/0x0Anna/acr_telemetry)'s

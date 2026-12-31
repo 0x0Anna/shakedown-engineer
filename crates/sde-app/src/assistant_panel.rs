@@ -10,9 +10,10 @@ use std::time::SystemTime;
 use sde_app::assistant_settings::{first_choice, short_model, Choice, Settings, OPENAI_MODELS};
 use sde_app::{assistant_view, setup_view};
 use sde_assistant::{
-    Answer, Conversation, Job, KeySlot, KeyState, Question, Recommendation, STORE_NAME,
+    Answer, Conversation, Job, KeySlot, KeyState, Question, Recommendation, Reply, STORE_NAME,
 };
 use sde_setup::edit::{self, Checked, Destination};
+use sde_setup::limits::Limits;
 use sde_setup::Setup;
 use slint::{ComponentHandle, Model};
 
@@ -47,6 +48,8 @@ pub struct Assistant {
     items: Vec<Item>,
     /// The other setups of the open setup's car.
     siblings: Vec<Setup>,
+    /// What the game allows for its values.
+    limits: Limits,
     settings: Option<Settings>,
     /// Of the chosen provider.
     models: Vec<String>,
@@ -329,13 +332,21 @@ fn siblings(state: &AppState) -> Vec<Setup> {
     }
 }
 
+fn limits(state: &AppState) -> Limits {
+    let cars = state.install_paths.as_ref().map(|p| &*p.rsf_cars_dir);
+    match (&state.setup, &state.setup_path) {
+        (Some(setup), Some(path)) => Limits::find(path, setup, cars),
+        _ => Limits::default(),
+    }
+}
+
 /// Bring the panel in line with the open setup.
 pub fn setup_changed(window: &AppWindow, state: &mut AppState) {
-    let siblings = siblings(state);
+    let (siblings, limits) = (siblings(state), limits(state));
     let panel = &mut state.assistant;
     for item in &mut panel.items {
         item.checked = match &state.setup {
-            Some(setup) => item.recommendation.check(setup, &siblings),
+            Some(setup) => item.recommendation.check(setup, &siblings, &limits),
             None => Err("Open a setup to use this.".into()),
         };
         item.ticked &= item.checked.is_ok();
@@ -346,6 +357,7 @@ pub fn setup_changed(window: &AppWindow, state: &mut AppState) {
         assistant_view::next_name(&setup.name, &taken, edit::MAX_ACR_NAME)
     });
     panel.siblings = siblings;
+    panel.limits = limits;
     window.set_assistant_new_name(name.unwrap_or_default().into());
     window.set_assistant_setup_name(state.setup.as_ref().map_or("", |s| &s.name).into());
     window.set_assistant_confirming(false);
@@ -416,14 +428,25 @@ fn ask(window: &AppWindow, state: &Rc<RefCell<AppState>>, text: &str) {
     let run = analysis_panel::report(&state).map(|r| sde_assistant::run_text(&r));
     // Other setups may have been saved in the game in the meantime.
     state.assistant.siblings = siblings(&state);
+    state.assistant.limits = limits(&state);
     let setup = state.setup.as_ref();
-    let setup = setup.map(|s| sde_assistant::setup_text(s, &state.assistant.siblings));
+    let (siblings, limits) = (&state.assistant.siblings, &state.assistant.limits);
+    let setup = setup.map(|s| sde_assistant::setup_text(s, siblings, limits));
     let conversation = &state.assistant.conversation;
     let question = conversation.question(run.as_deref(), setup.as_deref(), text);
 
     let inbox = Inbox::default();
     let (weak, slot) = (window.as_weak(), inbox.clone());
-    let job = sde_assistant::ask(provider, &question, move |result| {
+    let (open, siblings, limits) = (state.setup.clone(), siblings.clone(), limits.clone());
+    let problems = move |reply: &Reply| {
+        // Without a setup none can be used, whatever the model writes.
+        let check = |r: &Recommendation| {
+            let why = r.check(open.as_ref()?, &siblings, &limits).err()?;
+            Some(format!("{}: {why}", r.title))
+        };
+        reply.recommendations.iter().filter_map(check).collect()
+    };
+    let job = sde_assistant::ask(provider, &question, problems, move |result| {
         if let Ok(mut slot) = slot.lock() {
             *slot = Some(result);
         }
@@ -493,7 +516,9 @@ fn answered(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     }
     let items = reply.recommendations.into_iter().map(|recommendation| {
         let checked = match &state.setup {
-            Some(setup) => recommendation.check(setup, &state.assistant.siblings),
+            Some(setup) => {
+                recommendation.check(setup, &state.assistant.siblings, &state.assistant.limits)
+            }
             None => Err("Open a setup to use this.".into()),
         };
         Item {

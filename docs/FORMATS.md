@@ -108,6 +108,7 @@ Relative to the install root; each path can be overridden.
 | Setups (`.lsp`) | `SavedGames\<CarPhysicsFolder>\` |
 | Pacenotes | `Plugins\Pacenote\` |
 | Car data | `rsfdata\cars\` |
+| Setup limits | `rsfdata\cars\<CarPhysicsFolder>\r_gravel.lsp`, `r_snow.lsp`, `r_tarmac.lsp` |
 | Stage data | `Maps\` |
 | Launcher settings | `RallySimFans.ini`, `rallysimfans_personal.ini` |
 

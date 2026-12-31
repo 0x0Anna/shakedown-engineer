@@ -1,8 +1,11 @@
 //! Who answers.
 
+use std::cmp::Reverse;
+use std::future::Future;
+
 use reqwest::Url;
 
-use crate::{claude, job, openai, Answer, Job, Question};
+use crate::{claude, job, openai, Answer, Job, Question, Reply};
 
 /// Who answers a question.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,28 +188,157 @@ fn is_near(url: &Url) -> bool {
 
 /// Send `question` to `provider` from a thread of its own and call `done`
 /// there with the answer, or with what went wrong as a sentence for the user.
+///
+/// `problems` gives one text for each recommendation of a reply that cannot
+/// be used, with the reason. If there are any, the model is asked once more
+/// to correct them, and the better of the two answers counts.
 #[must_use = "dropping the job stops the request"]
 pub fn ask(
     provider: Provider,
     question: &Question,
+    problems: impl Fn(&Reply) -> Vec<String> + Send + 'static,
     done: impl FnOnce(Result<Answer, String>) + Send + 'static,
 ) -> Job {
     let question = question.clone();
-    let request = async move {
-        match &provider {
-            Provider::Claude => claude::ask(&question).await,
-            Provider::OpenAi { model } => openai::ask(model, &question).await,
-            Provider::Server { server, model } => {
-                openai::ask_server(server, model, &question).await
+    let send = move |question: Question| {
+        let provider = provider.clone();
+        async move {
+            match &provider {
+                Provider::Claude => claude::ask(&question).await,
+                Provider::OpenAi { model } => openai::ask(model, &question).await,
+                Provider::Server { server, model } => {
+                    openai::ask_server(server, model, &question).await
+                }
             }
         }
     };
-    job::run(request, done)
+    job::run(ask_and_correct(question, problems, send), done)
+}
+
+async fn ask_and_correct<F>(
+    question: Question,
+    problems: impl Fn(&Reply) -> Vec<String>,
+    send: impl Fn(Question) -> F,
+) -> Result<Answer, String>
+where
+    F: Future<Output = Result<Answer, String>>,
+{
+    let first = send(question.clone()).await?;
+    let found = problems(&first.reply);
+    if found.is_empty() {
+        return Ok(first);
+    }
+    // The first answer is still worth reading if this fails.
+    let Ok(second) = send(question.correction(&first.reply, &found)).await else {
+        return Ok(first);
+    };
+    let worth = |reply: &Reply| {
+        let bad = problems(reply).len();
+        (
+            reply.recommendations.len().saturating_sub(bad),
+            Reverse(bad),
+        )
+    };
+    // An answer that only drops what was wrong would leave the driver with
+    // less than the first one, which at least says what it was after.
+    let is_better =
+        !second.reply.recommendations.is_empty() && worth(&second.reply) > worth(&first.reply);
+    let (input_tokens, output_tokens) = (
+        first.input_tokens + second.input_tokens,
+        first.output_tokens + second.output_tokens,
+    );
+    Ok(Answer {
+        reply: if is_better { second.reply } else { first.reply },
+        input_tokens,
+        output_tokens,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Conversation, ProposedChange, Recommendation};
+    use std::cell::RefCell;
+
+    /// A reply with one recommendation for each value.
+    fn reply(values: &[&str]) -> Reply {
+        let recommendation = |value: &&str| Recommendation {
+            title: format!("Set {value}"),
+            reason: String::new(),
+            trade_off: String::new(),
+            changes: vec![ProposedChange {
+                group: "Drive".into(),
+                key: "MaxBrakePressureFront".into(),
+                value: (*value).into(),
+            }],
+        };
+        Reply {
+            answer: "Try this.".into(),
+            recommendations: values.iter().map(recommendation).collect(),
+        }
+    }
+
+    /// Ask with these answers in store: the result, and what was sent.
+    fn asked(answers: Vec<Result<Reply, String>>) -> (Result<Answer, String>, Vec<Question>) {
+        let answers = RefCell::new(answers.into_iter());
+        let sent = RefCell::new(Vec::new());
+        let problems = |reply: &Reply| {
+            let values = reply.recommendations.iter().map(|r| &r.changes[0].value);
+            let bad = values.filter(|v| v.parse::<f64>().is_err());
+            bad.map(|v| format!("{v:?} is not a number.")).collect()
+        };
+        let send = |question| {
+            sent.borrow_mut().push(question);
+            let answer = answers.borrow_mut().next().unwrap();
+            std::future::ready(answer.map(|reply| Answer {
+                reply,
+                input_tokens: 10,
+                output_tokens: 1,
+            }))
+        };
+        let question = Conversation::default().question(None, Some("SETUP"), "It locks");
+        let runtime = tokio::runtime::Builder::new_current_thread().build();
+        let result = runtime
+            .unwrap()
+            .block_on(ask_and_correct(question, problems, send));
+        (result, sent.into_inner())
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_used_is_sent_back_once_with_the_reason() {
+        let bad = "valueHint_override";
+        let (answer, sent) = asked(vec![Ok(reply(&[bad])), Ok(reply(&["4500000"]))]);
+        let answer = answer.unwrap();
+        assert_eq!(answer.reply, reply(&["4500000"]));
+        assert_eq!((answer.input_tokens, answer.output_tokens), (20, 2));
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1]
+            .text
+            .contains("\"valueHint_override\" is not a number."));
+        assert!(sent[1].turns[0].0.contains("SETUP") && sent[1].turns[0].1.contains(bad));
+
+        // Not a third time.
+        let (answer, sent) = asked(vec![Ok(reply(&[bad])), Ok(reply(&["x"]))]);
+        assert_eq!((answer.unwrap().reply, sent.len()), (reply(&[bad]), 2));
+    }
+
+    #[test]
+    fn the_first_reply_stays_if_the_second_is_no_better() {
+        let first = reply(&["1", "x"]);
+        for second in [
+            Err("busy".to_string()),
+            Ok(reply(&[])),
+            Ok(reply(&["x", "y"])),
+        ] {
+            let (answer, _) = asked(vec![Ok(first.clone()), second]);
+            assert_eq!(answer.unwrap().reply, first);
+        }
+        let (answer, _) = asked(vec![Ok(first), Ok(reply(&["1"]))]);
+        assert_eq!(answer.unwrap().reply, reply(&["1"]));
+        let (answer, sent) = asked(vec![Ok(reply(&["1"]))]);
+        assert_eq!((answer.unwrap().input_tokens, sent.len()), (10, 1));
+        assert!(asked(vec![Err("busy".into())]).0.is_err());
+    }
 
     #[test]
     fn addresses_are_completed_and_only_loopback_is_this_computer() {

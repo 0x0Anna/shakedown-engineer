@@ -7,7 +7,9 @@
 //!
 //! [`run_text`] and [`setup_text`], exactly as they return it, and what the
 //! user types. That is the analysis, the car and stage names, and the values
-//! of the setup next to the range the car's other setups use. Never the
+//! of the setup next to the range the car's other setups use and the one the
+//! game allows. An answer with changes that cannot be made is sent back once
+//! with the reasons, see [`ask`]. Never the
 //! telemetry itself, nor the driver's name, file names, paths or the names
 //! of setups.
 //!
@@ -40,6 +42,7 @@ pub use provider::{ask, Provider, Server, ServerKind};
 
 use schemars::JsonSchema;
 use sde_setup::edit::{check_all, Checked};
+use sde_setup::limits::Limits;
 use sde_setup::Setup;
 use serde::{Deserialize, Serialize};
 
@@ -91,13 +94,18 @@ impl Recommendation {
     ///
     /// Why it cannot be applied. One bad change rejects them all, since half
     /// a recommendation (one side of the car, say) is another one.
-    pub fn check(&self, setup: &Setup, siblings: &[Setup]) -> Result<Vec<Checked>, String> {
+    pub fn check(
+        &self,
+        setup: &Setup,
+        siblings: &[Setup],
+        limits: &Limits,
+    ) -> Result<Vec<Checked>, String> {
         let changes: Vec<_> = self
             .changes
             .iter()
             .map(|c| (group_of(setup, c), c.key.as_str(), c.value.as_str()))
             .collect();
-        let checked = check_all(setup, siblings, &changes)?;
+        let checked = check_all(setup, siblings, limits, &changes)?;
         if checked.is_empty() {
             return Err("It names no value to change.".into());
         }
@@ -137,6 +145,28 @@ pub struct Question {
     turns: Vec<(String, String)>,
     text: String,
     context: String,
+}
+
+impl Question {
+    /// The question that sends `reply` back, with why each of `problems`
+    /// cannot be used.
+    fn correction(&self, reply: &Reply, problems: &[String]) -> Self {
+        let mut turns = self.turns.clone();
+        let reply = serde_json::to_string(reply).unwrap_or_default();
+        turns.push((self.text.clone(), reply));
+        Self {
+            turns,
+            text: format!(
+                "The app cannot use some of these recommendations:\n- {}\n\nGive the whole reply \
+                 again with these corrected. Copy group and key from the setup table, and make each \
+                 value a bare number or option it allows. If something cannot be corrected, leave \
+                 it out or recommend something else for the same problem. The driver sees only the \
+                 new reply, so do not mention this message.",
+                problems.join("\n- ")
+            ),
+            context: self.context.clone(),
+        }
+    }
 }
 
 impl Conversation {
@@ -225,7 +255,7 @@ mod tests {
     fn one_bad_change_rejects_the_recommendation() {
         let open = setup("a", 9000.0, "Soft");
         let others = [setup("b", 12000.0, "Hard")];
-        let check = |c: &[(&str, &str)]| recommend(c).check(&open, &others);
+        let check = |c: &[(&str, &str)]| recommend(c).check(&open, &others, &Limits::default());
         assert_eq!(
             check(&[("Rear", "8000"), ("Pads", "hard")]).unwrap().len(),
             2
@@ -243,21 +273,31 @@ mod tests {
             r.changes[0].group = group.into();
             r
         };
-        let checked = change("Drive").check(&open, &[]).unwrap();
+        let checked = change("Drive")
+            .check(&open, &[], &Limits::default())
+            .unwrap();
         assert_eq!(checked[0].change.group, "Axles");
 
         let mut second = open.groups[0].clone();
         second.key = "Wheels".into();
         open.groups.push(second);
-        assert!(change("Drive").check(&open, &[]).is_err());
-        let checked = change("Wheels").check(&open, &[]).unwrap();
+        assert!(change("Drive")
+            .check(&open, &[], &Limits::default())
+            .is_err());
+        let checked = change("Wheels")
+            .check(&open, &[], &Limits::default())
+            .unwrap();
         assert_eq!(checked[0].change.group, "Wheels");
     }
 
     #[test]
     fn the_setup_is_sent_with_what_other_setups_use_but_no_names() {
         let open = setup("Anna's secret", 9000.0, "Soft");
-        let text = setup_text(&open, &[setup("Bob's", 12000.0, "Hard")]);
+        let text = setup_text(
+            &open,
+            &[setup("Bob's", 12000.0, "Hard")],
+            &Limits::default(),
+        );
         assert!(
             text.contains("Axles | Rear | 9000 | 9000 to 12000"),
             "{text}"
@@ -265,6 +305,46 @@ mod tests {
         assert!(text.contains("Axles | Pads | Soft | options: Hard, Soft"));
         assert!(text.contains("Axles | Same | 1 | the same"));
         assert!(!text.contains("Mount") && !text.contains("Anna") && !text.contains("Bob"));
+    }
+
+    #[test]
+    fn the_setup_is_sent_with_what_the_game_allows_where_that_is_known() {
+        let root = std::env::temp_dir().join(format!("sde-prompt-{}", std::process::id()));
+        let physics = root.join("rsfdata").join("cars").join("Fabia");
+        std::fs::create_dir_all(&physics).unwrap();
+        let ranges = "((\"x\" CarOptions (\"x\" FrontRollBarStiffnessMin 0 \
+            FrontRollBarStiffnessMax 50000 FrontRollBarStiffnessStep 200 \
+            MaxSteeringLockRangeMin 0.6 MaxSteeringLockRangeMax 0.6)))";
+        std::fs::write(physics.join("r_snow.lsp"), ranges).unwrap();
+        let mut open = setup("a", 9000.0, "Soft");
+        open.source = sde_setup::rbr::SOURCE.into();
+        open.groups[0].key = "Car".into();
+        open.groups[0].entries[0].key = "FrontRollBarStiffness".into();
+        open.groups[0].entries[2].key = "MaxSteeringLock".into();
+        let path = root.join("SavedGames").join("Fabia").join("a.lsp");
+        let limits = Limits::find(&path, &open, None);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let text = setup_text(&open, &[], &limits);
+        let bar = "Car | FrontRollBarStiffness | 9000 | the same | 0 to 50000, steps of 200\n";
+        assert!(text.contains(bar), "{text}");
+        assert!(
+            text.contains("Pads | Soft | the same | not known\n"),
+            "{text}"
+        );
+        assert!(!text.contains("MaxSteeringLock"), "nothing to choose");
+    }
+
+    #[test]
+    fn the_setup_says_which_wheels_are_driven() {
+        let mut open = setup("a", 90.0, "Soft");
+        open.source = sde_setup::acr::SOURCE.into();
+        open.groups[0].key = "Differentials".into();
+        open.groups[0].entries[0].key = "Front.LSDPreload".into();
+        let text = setup_text(&open, &[], &Limits::default());
+        assert!(text.contains("\nDriven wheels: front\n"), "{text}");
+        let text = setup_text(&setup("a", 1.0, "Soft"), &[], &Limits::default());
+        assert!(!text.contains("Driven wheels"), "{text}");
     }
 
     #[test]
