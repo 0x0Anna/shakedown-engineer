@@ -18,8 +18,9 @@
 //! OpenAI's format. The account for Claude is whatever the Anthropic
 //! SDK finds: `ANTHROPIC_API_KEY`, or the sign-in of `ant auth login`. OpenAI's
 //! key is `OPENAI_API_KEY`, OpenRouter's `OPENROUTER_API_KEY`, and that of a
-//! custom provider `CUSTOM_API_KEY`. This crate neither stores nor logs them,
-//! and each goes only to the provider it is for.
+//! custom provider `CUSTOM_API_KEY`; without those it is the one the user saved
+//! in the system's credential store, see [`KeySlot`]. No key is logged or
+//! written to a file, and each goes only to the provider it is for.
 
 // As in the rest of the workspace: these fire on product names and on the
 // context-first doc style.
@@ -27,11 +28,13 @@
 
 mod claude;
 mod job;
+mod keys;
 mod openai;
 mod prompt;
 mod provider;
 
 pub use job::Job;
+pub use keys::{KeySlot, KeyState, STORE_NAME};
 pub use prompt::{run_text, setup_text};
 pub use provider::{ask, Provider, Server, ServerKind};
 

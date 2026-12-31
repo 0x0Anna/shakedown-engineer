@@ -9,7 +9,9 @@ use std::time::SystemTime;
 
 use sde_app::assistant_settings::{first_choice, short_model, Choice, Settings, OPENAI_MODELS};
 use sde_app::{assistant_view, setup_view};
-use sde_assistant::{Answer, Conversation, Job, Question, Recommendation};
+use sde_assistant::{
+    Answer, Conversation, Job, KeySlot, KeyState, Question, Recommendation, STORE_NAME,
+};
 use sde_setup::edit::{self, Checked, Destination};
 use sde_setup::Setup;
 use slint::{ComponentHandle, Model};
@@ -49,6 +51,28 @@ pub struct Assistant {
     /// Of the chosen provider.
     models: Vec<String>,
     listing: Option<(Inbox<Vec<String>>, Job)>,
+    /// Looking for the key of the chosen provider, or changing it first.
+    key_job: Option<(Inbox<KeyNews>, Job)>,
+    /// The models are to be listed once it is known whether there is a key.
+    wants_models: bool,
+    /// Whether the panel was on the screen. Until then no server is asked,
+    /// nor the system for a key, which it may want the user to unlock.
+    was_opened: bool,
+}
+
+enum KeyNews {
+    Is(KeyState),
+    /// Saved or removed, so what the server answers may be another.
+    Changed,
+}
+
+/// What the panel shows of the key, as `assistant-key-state` counts it.
+#[derive(Clone, Copy)]
+enum KeyRow {
+    Hidden = 0,
+    Entry = 1,
+    Saved = 2,
+    Fixed = 3,
 }
 
 impl Assistant {
@@ -122,6 +146,7 @@ fn show_provider(window: &AppWindow, panel: &mut Assistant) {
 /// Fill the list of models, asking the server if one is chosen.
 fn list_models(window: &AppWindow, panel: &mut Assistant) {
     panel.listing = None;
+    panel.wants_models = false;
     let settings = panel.settings().clone();
     // The last one can still be asked for while its server says nothing.
     let last = Some(settings.model().to_string()).filter(|m| !m.is_empty());
@@ -135,20 +160,133 @@ fn list_models(window: &AppWindow, panel: &mut Assistant) {
         }
         None => {}
         Some(Err(why)) => window.set_assistant_server_text(why.into()),
-        Some(Ok(server)) => {
+        Some(Ok(_)) => {
             window.set_assistant_server_text("Looking for models...".into());
-            let inbox = Inbox::default();
-            let (weak, slot) = (window.as_weak(), inbox.clone());
-            let job = server.models(move |result| {
-                if let Ok(mut slot) = slot.lock() {
-                    *slot = Some(result);
-                }
-                let _ = weak.upgrade_in_event_loop(|w| w.invoke_assistant_models_listed());
-            });
-            panel.listing = Some((inbox, job));
+            panel.wants_models = true;
         }
     }
     show_provider(window, panel);
+    look_for_key(window, panel);
+    if panel.key_job.is_none() {
+        ask_for_models(window, panel, true);
+    }
+}
+
+/// Ask the server for its models if [`list_models`] left that to be done.
+fn ask_for_models(window: &AppWindow, panel: &mut Assistant, use_key: bool) {
+    if !std::mem::take(&mut panel.wants_models) {
+        return;
+    }
+    let Some(Ok(server)) = panel.settings().server() else {
+        return;
+    };
+    let inbox = Inbox::default();
+    let (weak, slot) = (window.as_weak(), inbox.clone());
+    let job = server.models(use_key, move |result| {
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(result);
+        }
+        let _ = weak.upgrade_in_event_loop(|w| w.invoke_assistant_models_listed());
+    });
+    panel.listing = Some((inbox, job));
+}
+
+fn show_key(window: &AppWindow, row: KeyRow, text: &str) {
+    window.set_assistant_key_state(row as i32);
+    window.set_assistant_key_text(text.into());
+}
+
+/// Start `job` on the key with an inbox for its news.
+fn start_key_job(
+    window: &AppWindow,
+    panel: &mut Assistant,
+    job: impl FnOnce(Box<dyn FnOnce(Result<KeyNews, String>) + Send>) -> Job,
+) {
+    let inbox = Inbox::default();
+    let (weak, slot) = (window.as_weak(), inbox.clone());
+    let job = job(Box::new(move |result| {
+        if let Ok(mut slot) = slot.lock() {
+            *slot = Some(result);
+        }
+        let _ = weak.upgrade_in_event_loop(|w| w.invoke_assistant_key_answered());
+    }));
+    panel.key_job = Some((inbox, job));
+}
+
+/// Show whether the chosen provider has a key, once the system has told.
+fn look_for_key(window: &AppWindow, panel: &mut Assistant) {
+    panel.key_job = None;
+    window.set_assistant_key("".into());
+    show_key(window, KeyRow::Hidden, "");
+    // Without an address, the list of models already says what is missing.
+    if let Some(Ok(slot)) = panel.settings().key_slot() {
+        start_key_job(window, panel, |done| {
+            slot.state(|result| done(result.map(KeyNews::Is)))
+        });
+    }
+}
+
+fn key_answered(window: &AppWindow, panel: &mut Assistant) {
+    // Nothing is there if this is about a provider no longer chosen.
+    let inbox = panel.key_job.as_ref().map(|(inbox, _)| inbox.clone());
+    let result = inbox.and_then(|i| i.lock().ok()?.take());
+    let Some(result) = result else { return };
+    panel.key_job = None;
+    let has_key = matches!(
+        result,
+        Ok(KeyNews::Is(KeyState::Saved | KeyState::InEnvironment))
+    );
+    match result {
+        Ok(KeyNews::Changed) => return list_models(window, panel),
+        Ok(KeyNews::Is(KeyState::Missing)) => show_key(window, KeyRow::Entry, ""),
+        Ok(KeyNews::Is(KeyState::Saved)) => {
+            let text = format!("Key saved in {STORE_NAME}");
+            show_key(window, KeyRow::Saved, &text);
+        }
+        Ok(KeyNews::Is(KeyState::InEnvironment)) => {
+            let slot = panel.settings().key_slot().and_then(Result::ok);
+            let variable = slot.as_ref().map_or("", KeySlot::variable);
+            show_key(window, KeyRow::Fixed, &format!("Key from {variable}"));
+        }
+        Err(why) => {
+            // It can be tried again, with what was typed still there.
+            let row = match window.get_assistant_key_state() {
+                2 => KeyRow::Saved,
+                _ => KeyRow::Entry,
+            };
+            show_key(window, row, &why);
+        }
+    }
+    ask_for_models(window, panel, has_key);
+}
+
+/// Save what is in the key's field, or remove the saved key if it is None.
+fn change_key(window: &AppWindow, panel: &mut Assistant, key: Option<&str>) {
+    if key.is_some_and(|key| key.trim().is_empty()) || panel.key_job.is_some() {
+        return;
+    }
+    // A new key belongs to the address on the screen, connected or not. The
+    // one to remove is that of the connected server, which is what is shown.
+    let address = window.get_assistant_address();
+    if let Some(key) = key.filter(|_| panel.settings().address() != address.trim()) {
+        panel.settings().set_address(&address);
+        panel.save_settings();
+        list_models(window, panel);
+        // Still there if it cannot be saved.
+        window.set_assistant_key(key.into());
+        show_key(window, KeyRow::Entry, "");
+    }
+    match panel.settings().key_slot() {
+        None => {}
+        Some(Err(why)) => window.set_assistant_server_text(why.into()),
+        Some(Ok(slot)) => start_key_job(window, panel, |done| {
+            let done = |result: Result<(), String>| done(result.map(|()| KeyNews::Changed));
+            match key {
+                Some(key) => slot.save(key, done),
+                None => slot.remove(done),
+            }
+        }),
+    }
 }
 
 fn models_listed(window: &AppWindow, panel: &mut Assistant) {
@@ -456,6 +594,12 @@ fn save_and_show(window: &AppWindow, state: &Rc<RefCell<AppState>>, new_name: Op
     }
 }
 
+fn opened(window: &AppWindow, panel: &mut Assistant) {
+    if !std::mem::replace(&mut panel.was_opened, true) {
+        list_models(window, panel);
+    }
+}
+
 fn connect_provider(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let (weak, shared) = (window.as_weak(), state.clone());
     window.on_assistant_provider_chosen(move |index| {
@@ -504,9 +648,36 @@ fn connect_provider(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             models_listed(&window, &mut shared.borrow_mut().assistant);
         }
     });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_key_entered(move |key| {
+        if let Some(window) = weak.upgrade() {
+            change_key(&window, &mut shared.borrow_mut().assistant, Some(&key));
+        }
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_key_removed(move || {
+        if let Some(window) = weak.upgrade() {
+            change_key(&window, &mut shared.borrow_mut().assistant, None);
+        }
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_key_answered(move || {
+        if let Some(window) = weak.upgrade() {
+            key_answered(&window, &mut shared.borrow_mut().assistant);
+        }
+    });
+    let (weak, shared) = (window.as_weak(), state.clone());
+    window.on_assistant_opened(move || {
+        if let Some(window) = weak.upgrade() {
+            opened(&window, &mut shared.borrow_mut().assistant);
+        }
+    });
     let panel = &mut state.borrow_mut().assistant;
     show_model_name(window, panel);
-    list_models(window, panel);
+    show_provider(window, panel);
+    if window.get_assistant_panel_visible() {
+        opened(window, panel);
+    }
 }
 
 pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
@@ -538,6 +709,9 @@ pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
             settings: old.settings,
             models: old.models,
             listing: old.listing,
+            key_job: old.key_job,
+            wants_models: old.wants_models,
+            was_opened: old.was_opened,
             ..Assistant::default()
         };
         show_provider(&window, &mut state.assistant);

@@ -113,6 +113,10 @@ export component AppWindow inherits Window {
     in-out property <length> setup-width: 340px;
     in-out property <bool> assistant-panel-visible: false;
     in-out property <length> assistant-width: 380px;
+    callback assistant-opened();
+    changed assistant-panel-visible => {
+        if (root.assistant-panel-visible) { root.assistant-opened(); }
+    }
     in-out property <bool> channel-list-open: true;
     in-out property <bool> math-open: false;
     in-out property <bool> map-open: true;
@@ -171,6 +175,12 @@ export component AppWindow inherits Window {
     callback assistant-provider-chosen(int);
     callback assistant-model-chosen(int);
     callback assistant-model-entered(string);
+    in property <int> assistant-key-state: 0; // 0 no key to show, 1 to enter, 2 saved, 3 from the environment
+    in property <string> assistant-key-text: ""; // where the key is, or what went wrong
+    in-out property <string> assistant-key: ""; // only while it is typed
+    callback assistant-key-entered(string);
+    callback assistant-key-removed();
+    callback assistant-key-answered(); // from the thread that asks the system for the key
     callback assistant-address-entered(string);
     callback assistant-models-listed(); // from the thread that waits for the list
     in-out property <string> assistant-question: "";
@@ -1780,6 +1790,43 @@ export component AppWindow inherits Window {
                                     text: "Connect";
                                     enabled: !root.assistant-busy;
                                     clicked => { root.assistant-address-entered(root.assistant-address); }
+                                }
+                            }
+                            if root.assistant-key-state == 1: HorizontalLayout {
+                                height: 32px;
+                                spacing: 4px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    accessible-label: "API key";
+                                    placeholder-text: "API key";
+                                    input-type: InputType.password;
+                                    enabled: !root.assistant-busy;
+                                    text <=> root.assistant-key;
+                                    accepted(key) => { root.assistant-key-entered(key); }
+                                }
+                                Button {
+                                    text: "Save key";
+                                    enabled: !root.assistant-busy;
+                                    clicked => { root.assistant-key-entered(root.assistant-key); }
+                                }
+                            }
+                            if root.assistant-key-state >= 2 || root.assistant-key-text != "": HorizontalLayout {
+                                height: 28px;
+                                spacing: 4px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.assistant-key-text;
+                                    font-size: 11px;
+                                    color: root.assistant-key-state == 1 ? Theme.warning : Theme.dim;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                    overflow: elide;
+                                }
+                                if root.assistant-key-state == 2: Button {
+                                    text: "Remove key";
+                                    enabled: !root.assistant-busy;
+                                    clicked => { root.assistant-key-removed(); }
                                 }
                             }
                             if root.assistant-has-typed-model: HorizontalLayout {

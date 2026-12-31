@@ -145,17 +145,16 @@ impl Server {
         }
     }
 
-    /// Its key, if one is set.
-    pub(crate) fn key(&self) -> Option<String> {
-        let key = std::env::var(self.kind.key_variable()).ok()?;
-        Some(key.trim().to_string()).filter(|key| !key.is_empty())
-    }
-
     /// Ask the server which models it has, and call `done` with their ids.
+    /// Without `use_key`, the key is not looked for, nor sent.
     #[must_use = "dropping the job stops the request"]
-    pub fn models(&self, done: impl FnOnce(Result<Vec<String>, String>) + Send + 'static) -> Job {
+    pub fn models(
+        &self,
+        use_key: bool,
+        done: impl FnOnce(Result<Vec<String>, String>) + Send + 'static,
+    ) -> Job {
         let server = self.clone();
-        job::run(async move { openai::models(&server).await }, done)
+        job::run(async move { openai::models(&server, use_key).await }, done)
     }
 }
 

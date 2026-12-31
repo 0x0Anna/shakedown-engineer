@@ -8,11 +8,12 @@
 
 use std::time::Duration;
 
-use async_openai::config::OpenAIConfig;
+use async_openai::config::{OpenAIConfig, OPENAI_API_BASE};
 use async_openai::error::OpenAIError;
 use async_openai::Client;
 use serde_json::{json, Value};
 
+use crate::keys::{Key, KeySlot};
 use crate::provider::{Server, ServerKind};
 use crate::{prompt, Answer, Question, Reply};
 
@@ -21,24 +22,25 @@ const MAX_TOKENS: u32 = 16_000;
 /// Room for the answer, a setup and some talk.
 const MIN_CONTEXT: u64 = 32_768;
 const TIMEOUT: Duration = Duration::from_secs(300);
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 /// A local server may load the model first, and may run it on the processor.
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
-const NO_KEY: &str = "No OpenAI key was found. Set the OPENAI_API_KEY environment variable and \
-    restart the app.";
+const NO_KEY: &str = "OpenAI wants a key. Enter it above and press Save key.";
+const BAD_SAVED_KEY: &str = "did not accept the saved key. Remove it above and enter another.";
 
 type Api = Client<OpenAIConfig>;
 
 pub async fn ask(model: &str, question: &Question) -> Result<Answer, String> {
-    let key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
-    if key.trim().is_empty() {
-        return Err(NO_KEY.into());
-    }
-    let config = OpenAIConfig::new().with_api_key(key.trim());
+    let key = KeySlot::openai().find().await?.ok_or(NO_KEY)?;
+    // Not to where OPENAI_BASE_URL may point for another program.
+    let config = OpenAIConfig::new()
+        .with_api_base(OPENAI_API_BASE)
+        .with_api_key(key.text);
     let api = client(config, reqwest::Client::builder().timeout(TIMEOUT))?;
     let responses = api.responses();
     let sent = responses.create_byot(openai_request(model, question));
-    let response: Value = sent.await.map_err(|e| explain(&e))?;
+    let response: Value = sent.await.map_err(|e| explain(&e, key.is_saved))?;
     read_openai(&response)
 }
 
@@ -50,23 +52,34 @@ pub async fn ask_server(
     if model.is_empty() {
         return Err(format!("Choose a model of {} first.", server.name()));
     }
-    // It answers nobody without one, so the question need not go out.
-    if server.kind == ServerKind::OpenRouter && server.key().is_none() {
-        return Err(key_problem(server));
-    }
+    let key = match KeySlot::of(server).find().await {
+        // It answers nobody without one, so the question need not go out.
+        Ok(None) if server.kind == ServerKind::OpenRouter => return Err(key_problem(server, None)),
+        Err(why) if server.kind == ServerKind::OpenRouter => return Err(why),
+        // A custom one may want none, and says so if it does.
+        found => found.ok().flatten(),
+    };
+    let key = key.as_ref();
     let timeout = if server.is_nearby() {
         LOCAL_TIMEOUT
     } else {
         TIMEOUT
     };
     let request = chat_request(server.kind, model, question);
-    let response = call(server, "/chat/completions", Some(&request), timeout).await?;
-    read_chat(server, &response)
+    let response = call(server, key, "/chat/completions", Some(&request), timeout).await?;
+    read_chat(server, key, &response)
 }
 
-/// The ids of the models a server can answer with.
-pub async fn models(server: &Server) -> Result<Vec<String>, String> {
-    let list = call(server, "/models", None, Duration::from_secs(10)).await?;
+/// The ids of the models a server can answer with. `use_key` is whether to
+/// look for its key, which may ask the user to unlock the store.
+pub async fn models(server: &Server, use_key: bool) -> Result<Vec<String>, String> {
+    // OpenRouter shows its list to anyone.
+    let key = if use_key && server.kind != ServerKind::OpenRouter {
+        KeySlot::of(server).find().await?
+    } else {
+        None
+    };
+    let list = call(server, key.as_ref(), "/models", None, LIST_TIMEOUT).await?;
     let models = list["data"].as_array().into_iter().flatten();
     Ok(models
         .filter(|m| server.kind != ServerKind::OpenRouter || is_usable(m))
@@ -101,6 +114,7 @@ fn client(config: OpenAIConfig, http: reqwest::ClientBuilder) -> Result<Api, Str
 /// server's own key goes with it, never OpenAI's.
 async fn call(
     server: &Server,
+    key: Option<&Key>,
     path: &str,
     body: Option<&Value>,
     timeout: Duration,
@@ -123,15 +137,20 @@ async fn call(
             .body(body.to_string()),
         None => http.get(url),
     };
-    if let Some(key) = server.key() {
-        request = request.bearer_auth(key);
+    if let Some(key) = key {
+        request = request.bearer_auth(&key.text);
     }
     let response = request.send().await.map_err(|e| unreachable(server, &e))?;
     let status = response.status();
     let text = response.text().await.map_err(|e| unreachable(server, &e))?;
     let body: Option<Value> = serde_json::from_str(&text).ok();
     if !status.is_success() {
-        return Err(refused(server, status.as_u16(), &body.unwrap_or_default()));
+        return Err(refused(
+            server,
+            key,
+            status.as_u16(),
+            &body.unwrap_or_default(),
+        ));
     }
     body.ok_or_else(|| {
         format!(
@@ -264,12 +283,12 @@ fn read_openai(response: &Value) -> Result<Answer, String> {
     answer(&text, &usage["input_tokens"], &usage["output_tokens"])
 }
 
-fn read_chat(server: &Server, response: &Value) -> Result<Answer, String> {
+fn read_chat(server: &Server, key: Option<&Key>, response: &Value) -> Result<Answer, String> {
     let choice = &response["choices"][0];
     // OpenRouter also reports errors in answers with status 200.
     for body in [response, choice] {
         if !body["error"].is_null() {
-            return Err(refused(server, 200, body));
+            return Err(refused(server, key, 200, body));
         }
     }
     match choice["finish_reason"].as_str() {
@@ -305,11 +324,12 @@ fn answer(text: &str, input: &Value, output: &Value) -> Result<Answer, String> {
     })
 }
 
-fn explain(error: &OpenAIError) -> String {
+fn explain(error: &OpenAIError, is_saved_key: bool) -> String {
     match error {
         OpenAIError::ApiError(e) => {
             let code = e.api_error.code.as_deref();
             match e.status_code.as_u16() {
+                401 if is_saved_key => format!("OpenAI {BAD_SAVED_KEY}"),
                 401 => "OpenAI did not accept the key in OPENAI_API_KEY.".into(),
                 429 if code == Some("insufficient_quota") => {
                     "The OpenAI account has no credit left.".into()
@@ -325,12 +345,16 @@ fn explain(error: &OpenAIError) -> String {
     }
 }
 
-fn key_problem(server: &Server) -> String {
+fn key_problem(server: &Server, key: Option<&Key>) -> String {
     let (name, variable) = (server.name(), server.kind.key_variable());
-    if server.key().is_some() {
-        return format!("{name} did not accept the key in {variable}.");
+    match key {
+        Some(key) if key.is_saved => format!("{name} {BAD_SAVED_KEY}"),
+        Some(_) => format!("{name} did not accept the key in {variable}."),
+        None if server.kind.is_local() => format!(
+            "{name} wants a key. Set the {variable} environment variable and restart the app."
+        ),
+        None => format!("{name} wants a key. Enter it above and press Save key."),
     }
-    format!("{name} wants a key. Set the {variable} environment variable and restart the app.")
 }
 
 fn unreachable(server: &Server, error: &reqwest::Error) -> String {
@@ -348,12 +372,12 @@ fn unreachable(server: &Server, error: &reqwest::Error) -> String {
 }
 
 /// What went wrong, for the user, by the HTTP status and the body.
-fn refused(server: &Server, status: u16, body: &Value) -> String {
+fn refused(server: &Server, key: Option<&Key>, status: u16, body: &Value) -> String {
     let name = server.name();
     let error = &body["error"];
     let is = |code: u16| status == code || error["code"] == code;
     if is(401) {
-        return key_problem(server);
+        return key_problem(server, key);
     }
     // Not all keep to OpenAI's format: LM Studio may send `{"error": "text"}`.
     let said = said_in(error)
@@ -471,7 +495,7 @@ mod tests {
         assert!(fails(200, r#"{"choices":[]}"#).contains("not complete"));
 
         let closed = Server::new(ServerKind::LmStudio, "127.0.0.1:1").unwrap();
-        let error = run(models(&closed)).unwrap_err();
+        let error = run(models(&closed, true)).unwrap_err();
         assert!(error.contains("server running"), "{error}");
     }
 
@@ -494,7 +518,7 @@ mod tests {
         ]});
         let (mut server, sent) = serve(200, &body.to_string());
         server.kind = ServerKind::OpenRouter;
-        assert_eq!(run(models(&server)).unwrap(), ["a/b"]);
+        assert_eq!(run(models(&server, false)).unwrap(), ["a/b"]);
         assert!(sent.join().unwrap().starts_with("GET /v1/models "));
     }
 
@@ -522,7 +546,15 @@ mod tests {
             assert!(said.contains("another model") && said.ends_with("limited upstream"));
         }
         let locked = ask(401, json!({"detail": "Not authenticated"})).unwrap_err();
-        assert!(locked.contains("CUSTOM_API_KEY"), "{locked}");
+        assert!(locked.contains("wants a key"), "{locked}");
+        let (mut server, _) = serve(200, "{}");
+        server.kind = ServerKind::Custom;
+        let refusal = |is_saved| {
+            let text = String::from("secret");
+            refused(&server, Some(&Key { text, is_saved }), 401, &Value::Null)
+        };
+        assert!(refusal(true).contains("the saved key"));
+        assert!(refusal(false).contains("CUSTOM_API_KEY"));
         let odd = ask(422, json!({"detail": "No such model"})).unwrap_err();
         assert!(odd.ends_with("No such model"));
         assert!(ask(404, json!([]))
@@ -536,7 +568,7 @@ mod tests {
     fn models_are_listed_without_the_ones_that_cannot_answer() {
         let body = r#"{"data":[{"id":"meta/muse-glimmer"},{"id":"text-embedding-bge"}]}"#;
         let (server, sent) = serve(200, body);
-        assert_eq!(run(models(&server)).unwrap(), ["meta/muse-glimmer"]);
+        assert_eq!(run(models(&server, false)).unwrap(), ["meta/muse-glimmer"]);
         assert!(sent.join().unwrap().starts_with("GET /v1/models "));
     }
 

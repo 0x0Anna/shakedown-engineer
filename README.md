@@ -97,16 +97,16 @@ goes.
 
   The model needs 30-day data retention, unless your organization is eligible to use
   it with zero data retention.
-- **OpenAI**, on your own API account: set `OPENAI_API_KEY`. To use a model that
+- **OpenAI**, on your own API account: enter its key and press Save key. To use a model that
   is not in the list, set `openai_model` in `%APPDATA%\sde-app\assistant.txt`
   (on Linux, `~/.config/sde-app/assistant.txt`).
-- **OpenRouter**, on your own account: set `OPENROUTER_API_KEY`, then pick a model
+- **OpenRouter**, on your own account: enter its key and press Save key, then pick a model
   or type its name, such as `vendor/model`, and press Use. The list has the models
   that support structured outputs and have the context the assistant needs. OpenRouter passes a
   question on to a host of that model.
 - **Custom**, any other server with OpenAI's chat completions format: enter its
   address, such as `https://api.example.com/v1`, and press Connect. If it wants a
-  key, set `CUSTOM_API_KEY`; it goes to whichever address is entered. If the server
+  key, enter it and press Save key; it is kept for that server alone. If the server
   does not list its models, type the name and press Use. The model must support
   structured outputs (`response_format` with a JSON schema).
 - **LM Studio** or **llama.cpp**, on this computer or another one in your
@@ -130,8 +130,12 @@ goes.
 
   If the server wants a key, set `LM_API_TOKEN` or `LLAMA_API_KEY`.
 
-Keys are read from the environment when needed and never saved. Each is sent only to
-the provider it is for. Restart the app after setting one.
+Saved keys are kept in Windows Credential Manager, under `shakedown-engineer` (on
+Linux, in the keyring of the desktop, such as GNOME Keyring or KWallet), and never in
+a file of the app. Remove key deletes one. `OPENAI_API_KEY`, `OPENROUTER_API_KEY` and
+`CUSTOM_API_KEY` go before a saved key if they are set when the app starts; the last
+goes to whichever custom address is entered. Each key is sent only to the provider it
+is for.
 
 A question sends your text, the analysis of the run (with the car and venue
 names) and the setup's values. The recording, the driver's name, file names and

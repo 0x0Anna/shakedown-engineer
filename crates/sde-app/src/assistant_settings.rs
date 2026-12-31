@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use sde_assistant::{Provider, Server, ServerKind};
+use sde_assistant::{KeySlot, Provider, Server, ServerKind};
 
 const FILE_NAME: &str = "assistant.txt";
 
@@ -247,6 +247,22 @@ impl Settings {
         })
     }
 
+    /// The key of the present choice, if the user can enter one in the panel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Settings::server`]: the key of a custom one belongs to its address.
+    #[must_use]
+    pub fn key_slot(&self) -> Option<Result<KeySlot, String>> {
+        match self.choice {
+            Choice::OpenAi => Some(Ok(KeySlot::openai())),
+            Choice::OpenRouter | Choice::Custom => {
+                Some(self.server()?.map(|server| KeySlot::of(&server)))
+            }
+            Choice::Claude | Choice::LmStudio | Choice::LlamaCpp => None,
+        }
+    }
+
     /// Where a question goes, for the user to see before asking.
     #[must_use]
     pub fn destination(&self, talk_is_empty: bool) -> String {
@@ -330,6 +346,7 @@ mod tests {
         assert!(loaded.destination(true).contains("OpenRouter"));
         loaded.choice = Choice::Custom;
         assert!(loaded.provider().is_err(), "it has no address yet");
+        assert!(loaded.key_slot().is_some_and(|slot| slot.is_err()));
         loaded.set_address("localhost:4000");
         loaded.set_model("c");
         assert_eq!(loaded.destination(true), "Goes to localhost:4000.");
