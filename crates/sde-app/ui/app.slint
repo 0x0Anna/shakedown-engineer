@@ -328,8 +328,8 @@ export component AppWindow inherits Window {
     callback zoom-scrolled(float, float, float); // delta-x, delta-y, cursor fraction
     callback zoom-reset();
     callback axis-mode-toggled(); // flips between Time and Distance
-    in property <[string]> saved-setup-labels: []; // every setup in the opened AC Rally save; empty otherwise
-    in property <int> saved-setup-index: -1; // the one shown (or, while comparing, compared against)
+    in property <[string]> saved-setup-labels: []; // an entry for none, then every setup in the opened AC Rally save; empty otherwise
+    in-out property <int> saved-setup-index: 0; // the one shown (or, while comparing, compared against)
     callback saved-setup-selected(int); // index into saved-setup-labels
     callback open-setup(); // pick a .lsp or .sav to show as the current run's setup
     callback compare-setup(); // pick a .lsp to diff the current setup against
@@ -1488,7 +1488,8 @@ export component AppWindow inherits Window {
                             }
                             if root.saved-setup-labels.length > 0: ComboBox {
                                 model: root.saved-setup-labels;
-                                current-index: root.saved-setup-index;
+                                // Both ways: the widget writes to it, which would end a binding.
+                                current-index <=> root.saved-setup-index;
                                 selected => { root.saved-setup-selected(self.current-index); }
                             }
 

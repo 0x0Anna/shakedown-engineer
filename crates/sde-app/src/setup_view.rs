@@ -240,16 +240,28 @@ pub fn car_mismatch(setup: &Setup, vehicle: &str) -> Option<String> {
     ))
 }
 
-/// Picker labels, aligned with `setups`: `"SkodaFabiaRSRally2: Gravel Short"`.
+/// The picker for the setups of a save: its labels, such as
+/// `"SkodaFabiaRSRally2: Gravel Short"`, and the one that is `shown`. The
+/// first entry stands for none of them, because the widget cannot show that
+/// by itself: it would fall back to the first setup. Empty without setups.
 #[must_use]
-pub fn saved_setup_labels(setups: &[Setup]) -> Vec<String> {
-    setups
-        .iter()
-        .map(|s| match &s.car {
-            Some(car) => format!("{car}: {}", s.name),
-            None => s.name.clone(),
-        })
-        .collect()
+pub fn saved_setup_picker(setups: &[Setup], shown: Option<&Setup>) -> (Vec<String>, usize) {
+    if setups.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let index = shown.and_then(|s| setups.iter().position(|o| o == s));
+    let labels = setups.iter().map(|s| match &s.car {
+        Some(car) => format!("{car}: {}", s.name),
+        None => s.name.clone(),
+    });
+    let none = std::iter::once("Choose a saved setup...".to_string());
+    (none.chain(labels).collect(), index.map_or(0, |i| i + 1))
+}
+
+/// The setup at an entry of [`saved_setup_picker`].
+#[must_use]
+pub fn picked_setup(setups: &[Setup], entry: i32) -> Option<&Setup> {
+    setups.get(usize::try_from(entry).ok()?.checked_sub(1)?)
 }
 
 #[cfg(test)]
@@ -339,7 +351,16 @@ mod tests {
         let (shown, saved) = load_setup_file(&path).unwrap();
 
         assert_eq!(shown.name, "Short");
-        assert_eq!(saved_setup_labels(&saved), ["Fabia: Short", "Fabia: Long"]);
+        let (labels, index) = saved_setup_picker(&saved, Some(&saved[1]));
+        assert_eq!(labels[1..], ["Fabia: Short", "Fabia: Long"]);
+        assert_eq!(index, 2);
+        assert_eq!(picked_setup(&saved, 2), Some(&saved[1]));
+        // A setup from elsewhere, such as RBR's, is none of them.
+        let other = Setup::default();
+        assert_eq!(saved_setup_picker(&saved, Some(&other)).1, 0);
+        assert_eq!(saved_setup_picker(&saved, None).1, 0);
+        assert!(picked_setup(&saved, 0).is_none() && picked_setup(&saved, -1).is_none());
+        assert!(saved_setup_picker(&[], None).0.is_empty());
         assert_eq!(sde_setup::diff(&saved[0], &saved[1]).change_count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
