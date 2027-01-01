@@ -20,7 +20,7 @@ File layouts and data pitfalls are in [`docs/FORMATS.md`](./docs/FORMATS.md).
 | Setup model, diff, saving changes, RBR and AC Rally adapters | `sde-setup` | Done; saved setups load in both games |
 | Setup revisions, runs, driver feedback, coverage, service sheet | `sde-workbook` | Library done, no screen |
 | Dampers, ABS/TC, brakes, tyres, balance, airtime, report | `sde-analysis` | Done; comparing two reports has no screen |
-| Questions to Claude, OpenAI or a local model, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, but Claude and OpenAI only against stand-ins |
+| Questions to Claude, OpenAI, OpenRouter, a local model or a custom server, recommended setup changes | `sde-assistant` | Done; tried with local models in LM Studio and llama.cpp, and with a short question to free models on OpenRouter; the others only against stand-ins |
 | Track path, corners, overlays, GeoJSON, ground meshes | `sde-gis` | Done; corners and overlays have no screen |
 | Stage ground: RBR `.col` and `.trk`, AC Rally's collision meshes | `sde-formats/rbr`, `sde-formats/acr` | Done; protected RBR stages are left alone, and no modded AC Rally stage has been tried |
 | Car pose from logged data, on the slope of the road, lifted wheels, 2D views, 3D view on the stage's ground, elevation profile | `sde-viz` | Done; what is left is under "Car on the ground" |
@@ -47,7 +47,8 @@ wait.
 ### Next, in order
 
 1. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
-   See "Run comparison" below.
+   See "Run comparison" below. The layout of the map and car panel changes with it, see
+   "Panels and wide screens".
 2. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
@@ -105,6 +106,31 @@ session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
 
 First version: open a second recording, and show both lines, both markers, speed of both over
 distance, and the delta badge. The turning map, the tyre view and the rest follow.
+
+### Panels and wide screens
+
+The map and car panel is 352 px wide with fixed sizes, and stacks the stage map, elevation, 3D view, car,
+suspension and g-forces in one column about 1,200 px high. On a wide screen of little height most of it
+is scrolled away while there is room to the side. The other panels can be dragged wider, but not this one.
+
+- Drag the panel wider, as the others, and let its drawings grow with it.
+- Put its sections in two or more columns when it is wide enough, so that the map, the car and the
+  g-forces can be seen together during playback.
+- Drag the height of a section, such as the map's.
+- Remember the sizes with the rest of the layout.
+
+Design it together with the run comparison, whose lines, markers and vehicle views need that room.
+
+Also for this round of polish:
+
+- **Setup of older RBR practice runs.** RSF writes one replay `.ini` per stage for practice
+  (`<driver>_rsf_practice_<id>.ini`) and overwrites it on each run, so only the latest run of a stage
+  finds its setup. Hotlaps have a file each. Nothing else says which setup an older run used: remember
+  it in the app when a run is opened while its `.ini` is still there, and otherwise offer the setups of
+  the recording's car. Never show a guess as the setup that was driven.
+- **Folders of the file dialogs.** They always start in RBR's folders. Start in those of the open
+  recording's game (AC Rally's setups are in `%LOCALAPPDATA%\acr\Saved\SaveGames`), or else where a
+  file of that kind was last opened.
 
 ### Car on the ground
 
@@ -222,7 +248,7 @@ sde-cli       sde-app                   command line tools, Slint GUI
   laps, belongs in `sde-core`; fixing one format's bad data belongs in its crate.
 - Per-sim setup adapters live in `sde-setup` and read the format crates' types.
 - Only `sde-assistant` uses the network: when the user asks a question, and to list
-  the models of a local server the user chose.
+  the models of a server the user chose (local, OpenRouter or custom).
 - `sde-core` does not know about replays; `sde-app` pairs a session with one.
 - Arithmetic belongs in Rust, not in `.slint` markup.
 

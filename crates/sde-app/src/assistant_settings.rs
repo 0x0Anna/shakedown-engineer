@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use sde_assistant::{Provider, Server, ServerKind};
+use sde_assistant::{KeySlot, Provider, Server, ServerKind};
 
 const FILE_NAME: &str = "assistant.txt";
 
@@ -21,19 +21,30 @@ pub enum Choice {
     #[default]
     Claude,
     OpenAi,
+    OpenRouter,
     LmStudio,
     LlamaCpp,
+    Custom,
 }
 
 impl Choice {
-    pub const ALL: [Self; 4] = [Self::Claude, Self::OpenAi, Self::LmStudio, Self::LlamaCpp];
+    pub const ALL: [Self; 6] = [
+        Self::Claude,
+        Self::OpenAi,
+        Self::OpenRouter,
+        Self::LmStudio,
+        Self::LlamaCpp,
+        Self::Custom,
+    ];
 
     const fn key(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::OpenAi => "openai",
+            Self::OpenRouter => "openrouter",
             Self::LmStudio => "lmstudio",
             Self::LlamaCpp => "llamacpp",
+            Self::Custom => "custom",
         }
     }
 
@@ -42,13 +53,35 @@ impl Choice {
         match self {
             Self::LmStudio => Some(ServerKind::LmStudio),
             Self::LlamaCpp => Some(ServerKind::LlamaCpp),
+            Self::OpenRouter => Some(ServerKind::OpenRouter),
+            Self::Custom => Some(ServerKind::Custom),
             Self::Claude | Self::OpenAi => None,
         }
+    }
+
+    #[must_use]
+    pub const fn is_local(self) -> bool {
+        match self.server_kind() {
+            Some(kind) => kind.is_local(),
+            None => false,
+        }
+    }
+
+    /// Whether the user enters where the server is.
+    #[must_use]
+    pub const fn has_address(self) -> bool {
+        self.is_local() || matches!(self, Self::Custom)
+    }
+
+    /// Whether a model can be typed: the list may be long, or missing.
+    #[must_use]
+    pub const fn has_typed_model(self) -> bool {
+        matches!(self, Self::OpenRouter | Self::Custom)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Local {
+struct Endpoint {
     address: String,
     model: String,
 }
@@ -58,21 +91,25 @@ struct Local {
 pub struct Settings {
     pub choice: Choice,
     openai_model: String,
-    lm_studio: Local,
-    llama_cpp: Local,
+    openrouter_model: String,
+    lm_studio: Endpoint,
+    llama_cpp: Endpoint,
+    custom: Endpoint,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        let local = |kind: ServerKind| Local {
+        let endpoint = |kind: ServerKind| Endpoint {
             address: kind.default_address().into(),
             model: String::new(),
         };
         Self {
             choice: Choice::Claude,
             openai_model: OPENAI_MODELS[0].into(),
-            lm_studio: local(ServerKind::LmStudio),
-            llama_cpp: local(ServerKind::LlamaCpp),
+            openrouter_model: String::new(),
+            lm_studio: endpoint(ServerKind::LmStudio),
+            llama_cpp: endpoint(ServerKind::LlamaCpp),
+            custom: endpoint(ServerKind::Custom),
         }
     }
 }
@@ -92,10 +129,13 @@ impl Settings {
                     continue;
                 }
                 "openai_model" => &mut settings.openai_model,
+                "openrouter_model" => &mut settings.openrouter_model,
                 "lmstudio_address" => &mut settings.lm_studio.address,
                 "lmstudio_model" => &mut settings.lm_studio.model,
                 "llamacpp_address" => &mut settings.llama_cpp.address,
                 "llamacpp_model" => &mut settings.llama_cpp.model,
+                "custom_address" => &mut settings.custom.address,
+                "custom_model" => &mut settings.custom.model,
                 _ => continue,
             };
             if !value.is_empty() {
@@ -111,14 +151,19 @@ impl Settings {
     pub fn save(&self, config_dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(config_dir)?;
         let text = format!(
-            "provider={}\nopenai_model={}\nlmstudio_address={}\nlmstudio_model={}\n\
-             llamacpp_address={}\nllamacpp_model={}\n",
+            "provider={}\nopenai_model={}\nopenrouter_model={}\n\
+             lmstudio_address={}\nlmstudio_model={}\n\
+             llamacpp_address={}\nllamacpp_model={}\n\
+             custom_address={}\ncustom_model={}\n",
             self.choice.key(),
             self.openai_model,
+            self.openrouter_model,
             self.lm_studio.address,
             self.lm_studio.model,
             self.llama_cpp.address,
             self.llama_cpp.model,
+            self.custom.address,
+            self.custom.model,
         );
         std::fs::write(config_dir.join(FILE_NAME), text)
     }
@@ -132,6 +177,8 @@ impl Settings {
             Choice::OpenAi => &self.openai_model,
             Choice::LmStudio => &self.lm_studio.model,
             Choice::LlamaCpp => &self.llama_cpp.model,
+            Choice::OpenRouter => &self.openrouter_model,
+            Choice::Custom => &self.custom.model,
         }
     }
 
@@ -141,30 +188,36 @@ impl Settings {
             Choice::OpenAi => self.openai_model = model.into(),
             Choice::LmStudio => self.lm_studio.model = model.into(),
             Choice::LlamaCpp => self.llama_cpp.model = model.into(),
+            Choice::OpenRouter => self.openrouter_model = model.into(),
+            Choice::Custom => self.custom.model = model.into(),
         }
     }
 
-    /// The address of the local server, if one is chosen.
+    /// The address of the server, if one is chosen.
     #[must_use]
     pub fn address(&self) -> &str {
         match self.choice {
             Choice::Claude | Choice::OpenAi => "",
             Choice::LmStudio => &self.lm_studio.address,
             Choice::LlamaCpp => &self.llama_cpp.address,
+            Choice::OpenRouter => ServerKind::OpenRouter.default_address(),
+            Choice::Custom => &self.custom.address,
         }
     }
 
-    /// Change the local server's address. An empty one is the default.
+    /// Change the server's address. An empty one is the default.
     pub fn set_address(&mut self, address: &str) {
         let Some(kind) = self.choice.server_kind() else {
             return;
         };
-        let local = match kind {
+        let endpoint = match kind {
             ServerKind::LmStudio => &mut self.lm_studio,
             ServerKind::LlamaCpp => &mut self.llama_cpp,
+            ServerKind::Custom => &mut self.custom,
+            ServerKind::OpenRouter => return,
         };
         let address = address.trim();
-        local.address = if address.is_empty() {
+        endpoint.address = if address.is_empty() {
             kind.default_address().into()
         } else {
             address.into()
@@ -185,7 +238,7 @@ impl Settings {
     pub fn provider(&self) -> Result<Provider, String> {
         let model = self.model().to_string();
         Ok(match self.server() {
-            Some(server) => Provider::Local {
+            Some(server) => Provider::Server {
                 server: server?,
                 model,
             },
@@ -194,12 +247,32 @@ impl Settings {
         })
     }
 
+    /// The key of the present choice, if the user can enter one in the panel.
+    ///
+    /// # Errors
+    ///
+    /// As [`Settings::server`]: the key of a custom one belongs to its address.
+    #[must_use]
+    pub fn key_slot(&self) -> Option<Result<KeySlot, String>> {
+        match self.choice {
+            Choice::OpenAi => Some(Ok(KeySlot::openai())),
+            Choice::OpenRouter | Choice::Custom => {
+                Some(self.server()?.map(|server| KeySlot::of(&server)))
+            }
+            Choice::Claude | Choice::LmStudio | Choice::LlamaCpp => None,
+        }
+    }
+
     /// Where a question goes, for the user to see before asking.
     #[must_use]
     pub fn destination(&self, talk_is_empty: bool) -> String {
         let to = match (self.choice, self.server()) {
-            (_, Some(Ok(server))) if server.is_this_computer() => {
+            // A custom one may pass it on, so nothing is promised for that.
+            (choice, Some(Ok(server))) if choice.is_local() && server.is_this_computer() => {
                 return "Stays on this computer.".into()
+            }
+            (Choice::OpenRouter, Some(Ok(_))) => {
+                "Goes to OpenRouter and a host it picks".to_string()
             }
             (_, Some(Ok(_))) => format!("Goes to {}", self.address()),
             (_, Some(Err(why))) => return why,
@@ -265,6 +338,20 @@ mod tests {
         assert_eq!(loaded.address(), ServerKind::LlamaCpp.default_address());
         loaded.set_address("ftp://x");
         assert!(loaded.provider().is_err());
+
+        loaded.choice = Choice::OpenRouter;
+        loaded.set_model("a/b:free");
+        loaded.set_address("evil.example.com");
+        assert!(loaded.address().starts_with("https://openrouter.ai/"));
+        assert!(loaded.destination(true).contains("OpenRouter"));
+        loaded.choice = Choice::Custom;
+        assert!(loaded.provider().is_err(), "it has no address yet");
+        assert!(loaded.key_slot().is_some_and(|slot| slot.is_err()));
+        loaded.set_address("localhost:4000");
+        loaded.set_model("c");
+        assert_eq!(loaded.destination(true), "Goes to localhost:4000.");
+        loaded.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir), loaded);
 
         std::fs::write(dir.join(FILE_NAME), "provider=x\nopenai_model=\nnonsense").unwrap();
         assert_eq!(Settings::load(&dir), Settings::default());

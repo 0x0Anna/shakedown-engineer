@@ -69,6 +69,22 @@ pub(crate) fn rally(setup: &Setup) -> Option<&str> {
     Some(&stage[..end.unwrap_or(stage.len())])
 }
 
+/// Which wheels the engine drives: the save has a differential for each driven
+/// axle, and none for the other. `None` for another game or without any.
+#[must_use]
+pub fn driven_wheels(setup: &Setup) -> Option<&'static str> {
+    let group = setup
+        .group("Differentials")
+        .filter(|_| setup.source == SOURCE)?;
+    let has = |axle: &str| group.entries.iter().any(|e| e.key.starts_with(axle));
+    match (has("Front."), has("Rear.")) {
+        (true, true) => Some("all four"),
+        (true, false) => Some("front"),
+        (false, true) => Some("rear"),
+        (false, false) => None,
+    }
+}
+
 /// The step of a car's values in one group, where it is known.
 #[must_use]
 pub fn step(setup: &Setup, group: &str) -> Option<f64> {
@@ -206,6 +222,22 @@ mod tests {
         assert_eq!(setup.group("Brakes").unwrap().entries.len(), 2);
         assert_eq!(setup.car.as_deref(), Some("SkodaFabiaRSRally2"));
         assert_eq!(setup.source, SOURCE);
+    }
+
+    #[test]
+    fn the_driven_wheels_are_those_with_a_differential() {
+        let (front, rear) = (
+            "Differentials.Front.LSDPreload",
+            "Differentials.Rear.LSDRamps",
+        );
+        let driven = |keys: &[&str]| {
+            let entries: Vec<_> = keys.iter().map(|k| (*k, "90.0")).collect();
+            driven_wheels(&from_saved(&saved(&entries)))
+        };
+        assert_eq!(driven(&[front]), Some("front"));
+        assert_eq!(driven(&[rear]), Some("rear"));
+        assert_eq!(driven(&[front, rear]), Some("all four"));
+        assert_eq!(driven(&["Axles.Rear.ARBStiffness"]), None);
     }
 
     #[test]

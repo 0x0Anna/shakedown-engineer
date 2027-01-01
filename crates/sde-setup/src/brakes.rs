@@ -170,6 +170,7 @@ pub fn other_sets(setup: &Setup, siblings: &[Setup]) -> Vec<BrakeSet> {
 mod tests {
     use super::*;
     use crate::edit::{check, check_all, is_fixed, known_values};
+    use crate::limits::Limits;
     use crate::{SetupEntry, SetupGroup};
 
     fn setup(car: &str, stage: &str, parts: [&str; 3]) -> Setup {
@@ -205,7 +206,7 @@ mod tests {
             .iter()
             .map(|(k, v)| ("Brakes", k.as_str(), *v))
             .collect();
-        check_all(open, others, &changes).map(|c| c.len())
+        check_all(open, others, &Limits::default(), &changes).map(|c| c.len())
     }
 
     #[test]
@@ -249,11 +250,13 @@ mod tests {
             let open = setup(car, "SwedenS1Vargasen", ["300", "c", "Type20_Soft"]);
             let others = [setup(car, "SwedenS1Vargasen", ["355", "d", "Type20_Soft"])];
             for (key, value) in [("FrontLeft.Disc", "355"), ("FrontLeft.Caliper", "d")] {
-                let why = check(&open, &others, "Brakes", key, value).unwrap_err();
+                let none = Limits::default();
+                let why = check(&open, &others, &none, "Brakes", key, value).unwrap_err();
                 assert!(why.contains("cannot be changed"), "{why}");
             }
             assert!(other_sets(&open, &others).is_empty());
-            assert!(!is_fixed(&open, &open.groups[0].entries[2]));
+            let pads = &open.groups[0].entries[2];
+            assert!(!is_fixed(&open, &Limits::default(), "Brakes", pads));
         }
     }
 

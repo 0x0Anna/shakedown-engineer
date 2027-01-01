@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use slint::ComponentHandle;
 
+use sde_app::game::Game;
 use sde_app::{axis, channel_list, graph, replay_check, setup_view};
 
 mod analysis_panel;
@@ -80,6 +81,8 @@ const fn series_color(index: usize) -> slint::Color {
 #[derive(Default)]
 struct AppState {
     session: Option<sde_core::Session>,
+    /// The game `session` is from.
+    game: Option<Game>,
     /// Resolved once the user points the app at an RBR/RSF install root
     /// (see `on_set_install_root`). Used to default the "Open file..."/
     /// "Open replay info..." dialogs to the right folders; `None` means no
@@ -610,17 +613,16 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             {
                 let mut state = state.borrow_mut();
-                let picked = usize::try_from(index)
-                    .ok()
-                    .and_then(|i| state.saved_setups.get(i).cloned());
-                let Some(setup) = picked else { return };
-                // While comparing, the picker chooses the right-hand sheet,
-                // so two setups from one save can be compared.
-                if state.setup_compare.is_some() {
-                    state.setup_compare = Some(setup);
-                } else {
-                    state.setup = Some(setup);
-                    state.setup_path = state.saves_path.clone();
+                // Without one, the refresh puts the picker back.
+                if let Some(setup) = setup_view::picked_setup(&state.saved_setups, index).cloned() {
+                    // While comparing, the picker chooses the right-hand sheet,
+                    // so two setups from one save can be compared.
+                    if state.setup_compare.is_some() {
+                        state.setup_compare = Some(setup);
+                    } else {
+                        state.setup = Some(setup);
+                        state.setup_path = state.saves_path.clone();
+                    }
                 }
             }
             refresh_setup_panel(&window, &state);
@@ -1830,16 +1832,11 @@ fn refresh_setup_panel(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let rows = setup_view::fold(setup_rows(&state), &state.folded_setup_groups);
 
     // Which of the save's setups the picker stands on: the one it would
-    // change. -1 (nothing) once a sheet from elsewhere has taken over.
+    // change. None once a sheet from elsewhere has taken over.
     let shown = state.setup_compare.as_ref().or(state.setup.as_ref());
-    let index = shown
-        .and_then(|s| state.saved_setups.iter().position(|o| o == s))
-        .and_then(|i| i32::try_from(i).ok())
-        .unwrap_or(-1);
-    window.set_saved_setup_labels(to_model(setup_view::saved_setup_labels(
-        &state.saved_setups,
-    )));
-    window.set_saved_setup_index(index);
+    let (labels, index) = setup_view::saved_setup_picker(&state.saved_setups, shown);
+    window.set_saved_setup_labels(to_model(labels));
+    window.set_saved_setup_index(i32::try_from(index).unwrap_or(0));
     window.set_setup_panel_title(title.into());
     window.set_setup_panel_subtitle(subtitle.into());
     window.set_setup_comparing(comparing);
@@ -1964,11 +1961,8 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
 
     // The RBR install only matters for RBR runs. iRacing and AC Rally files
     // are recognised by their format or channels.
-    let other_sim = matches!(ext.as_deref(), Some("ibt" | "csv"))
-        || ["g_force_x", "car_pos_x"]
-            .iter()
-            .any(|name| session.channels.contains_key(*name));
-    window.set_install_status_visible(!other_sim);
+    let game = Game::of(ext.as_deref(), |name| session.channels.contains_key(name));
+    window.set_install_status_visible(game == Game::Other);
 
     // A recording still inside an RBR install says where that is, which helps
     // if none was picked yet or it has moved since.
@@ -2046,6 +2040,15 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
     {
         let mut state = state.borrow_mut();
         (state.setup, state.setup_path) = auto_setup.unzip();
+        // AC Rally's setups are of no use to a run of another game.
+        if game != Game::AcRally {
+            state.saved_setups.clear();
+            state.saves_path = None;
+        }
+        // Nor is what was said about it. Talk from before any recording stays.
+        if state.game.replace(game).is_some_and(|old| old != game) {
+            assistant_panel::new_talk(window, &mut state);
+        }
         // A comparison pairs two specific sheets; the left one just
         // changed, so the pairing no longer means what the user set up.
         state.setup_compare = None;

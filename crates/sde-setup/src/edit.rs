@@ -1,11 +1,12 @@
 //! Changing a setup: checking a proposed value, and saving the result over
 //! the setup or as a new one.
 //!
-//! The files say nothing about the range, step or options of a value, so a
-//! proposal is judged against what the car's other setups use: a named part
-//! or a whole-number choice must be one of theirs, and a number outside
-//! theirs is allowed but [noted](Checked::note). The game has the last word;
-//! it may clamp or reject a value this module accepts.
+//! The files say nothing about the range, step or options of a value. For RBR
+//! the car's physics do, see [`Limits`], and a number must be within them.
+//! Otherwise a proposal is judged against what the car's other setups use: a
+//! named part or a whole-number choice must be one of theirs, and a number
+//! outside theirs is allowed but [noted](Checked::note). The game has the last
+//! word; it may clamp or reject a value this module accepts.
 //!
 //! [`save`] reads the file again right before writing, refuses if the setup
 //! is no longer the one that was opened, keeps a copy of any file it
@@ -23,6 +24,7 @@ use sde_acr::AcrError;
 use sde_rbr::setup::{parse_lsp_str, raw_values, rewrite_lsp};
 use sde_rbr::RbrError;
 
+use crate::limits::{Limit, Limits};
 use crate::model::{Setup, SetupEntry, SetupValue};
 use crate::{acr, brakes, rbr};
 
@@ -148,11 +150,13 @@ pub fn is_choice(entry: &SetupEntry) -> bool {
 }
 
 /// Whether an entry is in the file but not the driver's to change: positions,
-/// and the discs and calipers of some cars in AC Rally.
+/// the discs and calipers of some cars in AC Rally, and what an RBR car has no
+/// range for.
 #[must_use]
-pub fn is_fixed(setup: &Setup, entry: &SetupEntry) -> bool {
+pub fn is_fixed(setup: &Setup, limits: &Limits, group: &str, entry: &SetupEntry) -> bool {
     let part = entry.key.rsplit('.').next().unwrap_or_default();
     matches!(entry.value, SetupValue::Vector(_))
+        || limits.get(group, &entry.key).is_some_and(|l| l.is_fixed())
         || (acr::brakes_are_fixed(setup)
             && ["Disc", "Caliper"]
                 .iter()
@@ -168,6 +172,7 @@ pub fn is_fixed(setup: &Setup, entry: &SetupEntry) -> bool {
 pub fn check_all(
     setup: &Setup,
     siblings: &[Setup],
+    limits: &Limits,
     changes: &[(&str, &str, &str)],
 ) -> Result<Vec<Checked>, String> {
     use brakes::Part::{Caliper, Disc};
@@ -181,7 +186,7 @@ pub fn check_all(
     let mut after = setup.clone();
     for (group, key, value) in changes {
         if is_part(group, key) {
-            let part = check(setup, siblings, group, key, value)?;
+            let part = check(setup, siblings, limits, group, key, value)?;
             put(&mut after, &part.change);
         }
     }
@@ -193,7 +198,7 @@ pub fn check_all(
         } else {
             &with_parts
         };
-        let one = check(base, siblings, group, key, value)?;
+        let one = check(base, siblings, limits, group, key, value)?;
         let same =
             |o: &Checked| o.change.group == one.change.group && o.change.key == one.change.key;
         if checked.iter().any(same) {
@@ -226,6 +231,7 @@ fn put(setup: &mut Setup, change: &Change) {
 pub fn check(
     setup: &Setup,
     siblings: &[Setup],
+    limits: &Limits,
     group: &str,
     key: &str,
     value: &str,
@@ -239,7 +245,7 @@ pub fn check(
 
     let (to, note) = if matches!(entry.value, SetupValue::Vector(_)) {
         return Err(format!("{label} is a position, which is not changed here."));
-    } else if is_fixed(setup, entry) {
+    } else if is_fixed(setup, limits, &g.key, entry) {
         return Err(format!("{label} cannot be changed on this car."));
     } else if is_choice(entry) {
         let same = |k: &&SetupValue| k.display().eq_ignore_ascii_case(value);
@@ -259,7 +265,9 @@ pub fn check(
         let numbers: Vec<f64> = known.iter().filter_map(SetupValue::as_number).collect();
         let step = acr::step(setup, &g.key);
         let number = step.map_or(asked, |s| (asked / s).round() * s);
-        let note = check_number(number, &numbers).map_err(|why| format!("{label}: {why}"))?;
+        let limit = limits.get(&g.key, &entry.key);
+        let note = check_number(number, entry.value.as_number(), &numbers, limit)
+            .map_err(|why| format!("{label}: {why}"))?;
         let rounded = step
             .filter(|_| number.to_bits() != asked.to_bits())
             .map(|s| {
@@ -295,12 +303,24 @@ pub fn check(
 }
 
 /// `known` is in ascending order and has at least the current value.
-fn check_number(to: f64, known: &[f64]) -> Result<Option<String>, String> {
+fn check_number(
+    to: f64,
+    now: Option<f64>,
+    known: &[f64],
+    limit: Option<Limit>,
+) -> Result<Option<String>, String> {
     let (Some(&low), Some(&high)) = (known.first(), known.last()) else {
         return Err("it has no number now.".into());
     };
     let show = |v: f64| SetupValue::Number(v).display();
-    if low >= 0.0 && high > 0.0 && to < 0.0 {
+    if let Some(limit) = limit.filter(|l| !l.allows(to)) {
+        let range = limit.display();
+        return Err(format!(
+            "{} is outside the {range} the game allows.",
+            show(to)
+        ));
+    }
+    if limit.is_none() && low >= 0.0 && high > 0.0 && to < 0.0 {
         return Err(format!("{} is negative, which it never is.", show(to)));
     }
     let sizes = || known.iter().map(|v| v.abs()).filter(|v| *v > 0.0);
@@ -317,17 +337,23 @@ fn check_number(to: f64, known: &[f64]) -> Result<Option<String>, String> {
             show(if size > largest { largest } else { smallest })
         ));
     }
-    if (low..=high).contains(&to) {
+    if limit.is_some() || (low..=high).contains(&to) {
         return Ok(None);
     }
-    Ok(Some(if known.len() == 1 {
-        "All of this car's setups have the current value, so the range is not known.".into()
+    let direction = if now.is_some_and(|now| to < now) {
+        "decrease"
     } else {
-        format!(
-            "Outside the {} to {} in this car's setups.",
-            show(low),
-            show(high)
-        )
+        "increase"
+    };
+    let caveat = format!(
+        "The game's range is not known, so take this as \"{direction}\" and use the nearest value \
+         it offers."
+    );
+    Ok(Some(if known.len() == 1 {
+        caveat
+    } else {
+        let (low, high) = (show(low), show(high));
+        format!("Outside the {low} to {high} in this car's setups. {caveat}")
     }))
 }
 
@@ -758,7 +784,7 @@ mod tests {
         let load = |bar, gear| rbr::from_lsp(&parse_lsp_str(&lsp(bar, gear)), "s");
         let setup = load("9000", "11");
         let others = [load("16000", "12"), load("7000", "11")];
-        let check = |g, k, v| super::check(&setup, &others, g, k, v);
+        let check = |g, k, v| super::check(&setup, &others, &Limits::default(), g, k, v);
 
         let ok = check("car", "frontrollbarstiffness", " 8000 ").unwrap();
         assert_eq!(
@@ -768,8 +794,11 @@ mod tests {
         assert_eq!(ok.change.key, "FrontRollBarStiffness");
         assert_eq!(ok.note, None);
         let outside = check("Car", "FrontRollBarStiffness", "20000").unwrap();
-        assert!(outside.note.unwrap().contains("7000 to 16000"));
-        assert!(check("Car", "Lock", "0.6").unwrap().note.is_some());
+        let note = outside.note.unwrap();
+        assert!(note.contains("7000 to 16000") && note.contains("\"increase\""));
+        let unknown = |v| check("Car", "Lock", v).unwrap().note.unwrap();
+        assert!(unknown("0.6").contains("\"increase\""));
+        assert!(unknown("0.59").contains("\"decrease\""));
 
         assert!(check("Drive", "DropGearId", "12").is_ok());
         for (group, key, value) in [
@@ -784,6 +813,22 @@ mod tests {
         ] {
             assert!(check(group, key, value).is_err(), "{key} {value}");
         }
+    }
+
+    #[test]
+    fn a_known_limit_counts_instead_of_the_other_setups() {
+        let limits = crate::limits::tests::limits();
+        let setup = rbr::from_lsp(&parse_lsp_str(&lsp("9000", "11")), "s");
+        let check = |g, k, v| super::check(&setup, &[], &limits, g, k, v);
+        // No other setup has it, but the game allows it.
+        let ok = check("Car", "FrontRollBarStiffness", "20000").unwrap();
+        assert_eq!(ok.note, None);
+        let why = check("Car", "FrontRollBarStiffness", "50200").unwrap_err();
+        assert!(why.contains("0 to 50000 the game allows"), "{why}");
+        // Within the limits, but in bar.
+        assert!(check("Drive", "MaxBrakePressureRear", "20.5").is_err());
+        // Not among the limits, so judged as before.
+        assert!(check("Car", "Lock", "0.6").unwrap().note.is_some());
     }
 
     #[test]
@@ -809,6 +854,7 @@ mod tests {
             super::check(
                 &setup(car, from),
                 &others,
+                &Limits::default(),
                 "Dampers",
                 "FrontLeft.SlowRebound",
                 to,
@@ -931,19 +977,20 @@ mod tests {
         fs::copy(source, &path).unwrap();
         let before = fs::read(&path).unwrap();
         let all = acr::load_sav(&path).unwrap();
+        let none = Limits::default();
         for (i, opened) in all.iter().enumerate() {
             fs::write(&path, &before).unwrap();
             let others = siblings(&path, opened);
             let mut changes = Vec::new();
             for g in &opened.groups {
                 for e in &g.entries {
-                    if is_fixed(opened, e) {
+                    if is_fixed(opened, &none, &g.key, e) {
                         continue;
                     }
                     let known = known_values(opened, &others, &g.key, &e.key);
                     if let Some(other) = known.iter().find(|v| **v != e.value) {
                         let text = other.display();
-                        let checked = check(opened, &others, &g.key, &e.key, &text);
+                        let checked = check(opened, &others, &none, &g.key, &e.key, &text);
                         changes.push(checked.unwrap().change);
                     }
                 }

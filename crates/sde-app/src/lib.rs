@@ -12,6 +12,7 @@ pub mod assistant_view;
 pub mod axis;
 pub mod channel_list;
 pub mod config;
+pub mod game;
 pub mod graph;
 pub mod playback;
 pub mod replay_check;
