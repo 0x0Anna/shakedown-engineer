@@ -212,7 +212,28 @@ pub fn ask(
             }
         }
     };
-    job::run(ask_and_correct(question, problems, send), done)
+    let request = async move {
+        let mut answer = ask_and_correct(question, problems, send).await?;
+        answer.reply = tidy(answer.reply)?;
+        Ok(answer)
+    };
+    job::run(request, done)
+}
+
+/// Some small models start the text with a stray colon, or write nothing else.
+/// The recommendations have their own reasons, so they are kept without it.
+fn tidy(mut reply: Reply) -> Result<Reply, String> {
+    let text = reply
+        .answer
+        .trim_start_matches(|c: char| c == ':' || c.is_whitespace());
+    reply.answer = if text.chars().any(char::is_alphanumeric) {
+        text.trim_end().to_string()
+    } else if reply.recommendations.is_empty() {
+        return Err("The answer was empty. Ask again, or try another model.".into());
+    } else {
+        "The model gave no explanation beyond the recommendations below.".into()
+    };
+    Ok(reply)
 }
 
 async fn ask_and_correct<F>(
@@ -320,6 +341,19 @@ mod tests {
         // Not a third time.
         let (answer, sent) = asked(vec![Ok(reply(&[bad])), Ok(reply(&["x"]))]);
         assert_eq!((answer.unwrap().reply, sent.len()), (reply(&[bad]), 2));
+    }
+
+    #[test]
+    fn a_stray_colon_is_not_an_answer() {
+        let tidied = |answer: &str, values: &[&str]| {
+            let mut reply = reply(values);
+            reply.answer = answer.into();
+            tidy(reply).map(|r| r.answer)
+        };
+        assert_eq!(tidied(": The run\n", &[]).unwrap(), "The run");
+        assert_eq!(tidied("Softer: yes", &[]).unwrap(), "Softer: yes");
+        assert!(tidied(" :", &["1"]).unwrap().contains("below"));
+        assert!(tidied(":", &[]).unwrap_err().contains("empty"));
     }
 
     #[test]
