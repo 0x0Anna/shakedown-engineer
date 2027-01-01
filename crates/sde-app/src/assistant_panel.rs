@@ -536,6 +536,26 @@ fn answered(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     show(window, state);
 }
 
+/// Forget the talk, and a question still on its way, but not who is asked.
+pub fn new_talk(window: &AppWindow, state: &mut AppState) {
+    let old = std::mem::take(&mut state.assistant);
+    state.assistant = Assistant {
+        settings: old.settings,
+        models: old.models,
+        listing: old.listing,
+        key_job: old.key_job,
+        wants_models: old.wants_models,
+        was_opened: old.was_opened,
+        ..Assistant::default()
+    };
+    show_provider(window, &mut state.assistant);
+    window.set_chat(slint::ModelRc::default());
+    window.set_assistant_busy(false);
+    window.set_assistant_status_text("".into());
+    window.set_assistant_save_text("".into());
+    setup_changed(window, state);
+}
+
 fn stop(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     let pending = state.borrow_mut().assistant.pending.take();
     if let Some(pending) = pending {
@@ -727,24 +747,9 @@ pub fn connect(window: &AppWindow, state: &Rc<RefCell<AppState>>) {
     });
     let (weak, shared) = (window.as_weak(), state.clone());
     window.on_assistant_cleared(move || {
-        let Some(window) = weak.upgrade() else { return };
-        let mut state = shared.borrow_mut();
-        let old = std::mem::take(&mut state.assistant);
-        state.assistant = Assistant {
-            settings: old.settings,
-            models: old.models,
-            listing: old.listing,
-            key_job: old.key_job,
-            wants_models: old.wants_models,
-            was_opened: old.was_opened,
-            ..Assistant::default()
-        };
-        show_provider(&window, &mut state.assistant);
-        window.set_chat(slint::ModelRc::default());
-        window.set_assistant_busy(false);
-        window.set_assistant_status_text("".into());
-        window.set_assistant_save_text("".into());
-        setup_changed(&window, &mut state);
+        if let Some(window) = weak.upgrade() {
+            new_talk(&window, &mut shared.borrow_mut());
+        }
     });
     let (weak, shared) = (window.as_weak(), state.clone());
     window.on_recommendation_ticked(move |index| {

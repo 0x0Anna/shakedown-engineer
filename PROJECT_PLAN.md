@@ -47,7 +47,8 @@ wait.
 ### Next, in order
 
 1. Run comparison screen: several runs of a stage, from different recordings, laid over each other.
-   See "Run comparison" below.
+   See "Run comparison" below. The layout of the map and car panel changes with it, see
+   "Panels and wide screens".
 2. Setup screens on `sde-workbook`: revisions, runs, feedback, coverage.
 3. Stage list with photo and route map, linked to setups and recordings.
 4. Personal bests beside a run.
@@ -105,6 +106,31 @@ session, car, setup and math channels. That also fixes 1 and 2 of "Fix first".
 
 First version: open a second recording, and show both lines, both markers, speed of both over
 distance, and the delta badge. The turning map, the tyre view and the rest follow.
+
+### Panels and wide screens
+
+The map and car panel is 352 px wide with fixed sizes, and stacks the stage map, elevation, 3D view, car,
+suspension and g-forces in one column about 1,200 px high. On a wide screen of little height most of it
+is scrolled away while there is room to the side. The other panels can be dragged wider, but not this one.
+
+- Drag the panel wider, as the others, and let its drawings grow with it.
+- Put its sections in two or more columns when it is wide enough, so that the map, the car and the
+  g-forces can be seen together during playback.
+- Drag the height of a section, such as the map's.
+- Remember the sizes with the rest of the layout.
+
+Design it together with the run comparison, whose lines, markers and vehicle views need that room.
+
+Also for this round of polish:
+
+- **Setup of older RBR practice runs.** RSF writes one replay `.ini` per stage for practice
+  (`<driver>_rsf_practice_<id>.ini`) and overwrites it on each run, so only the latest run of a stage
+  finds its setup. Hotlaps have a file each. Nothing else says which setup an older run used: remember
+  it in the app when a run is opened while its `.ini` is still there, and otherwise offer the setups of
+  the recording's car. Never show a guess as the setup that was driven.
+- **Folders of the file dialogs.** They always start in RBR's folders. Start in those of the open
+  recording's game (AC Rally's setups are in `%LOCALAPPDATA%\acr\Saved\SaveGames`), or else where a
+  file of that kind was last opened.
 
 ### Car on the ground
 

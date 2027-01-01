@@ -81,6 +81,8 @@ const fn series_color(index: usize) -> slint::Color {
 #[derive(Default)]
 struct AppState {
     session: Option<sde_core::Session>,
+    /// The game `session` is from.
+    game: Option<Game>,
     /// Resolved once the user points the app at an RBR/RSF install root
     /// (see `on_set_install_root`). Used to default the "Open file..."/
     /// "Open replay info..." dialogs to the right folders; `None` means no
@@ -2042,6 +2044,10 @@ fn load_file(window: &AppWindow, state: &Rc<RefCell<AppState>>, path: &Path) {
         if game != Game::AcRally {
             state.saved_setups.clear();
             state.saves_path = None;
+        }
+        // Nor is what was said about it. Talk from before any recording stays.
+        if state.game.replace(game).is_some_and(|old| old != game) {
+            assistant_panel::new_talk(window, &mut state);
         }
         // A comparison pairs two specific sheets; the left one just
         // changed, so the pairing no longer means what the user set up.
